@@ -1,0 +1,384 @@
+;;; hel-keymap-test.el --- Tests for hel-keymap -*- lexical-binding: t -*-
+;;
+;; Run with:
+;;
+;;   emacs -Q --batch -L . -L <hel> -L <dash> -L <s> ... \
+;;         -l test/hel-keymap-test.el -f ert-run-tests-batch-and-exit
+;;
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'hel)
+(require 'hel-leader)
+(require 'hel-keymap)
+
+;;; Translation rules
+
+(defconst hel-keymap-test--readme-table
+  ;; From hel-leader README "Usage" and "Examples".
+  '(("SPC a"        . "C-c a")
+    ("SPC c t"      . "C-c C-t")
+    ("SPC c t t"    . "C-c C-t t")
+    ("SPC x f"      . "C-x f")
+    ("SPC x x f"    . "C-x C-f")
+    ("SPC x m t"    . "C-x M-t")
+    ("SPC m x"      . "M-x")
+    ("SPC g x"      . "C-M-x")
+    ("SPC g S-left" . "C-M-S-left")
+    ("SPC SPC"      . "C-c C-c")))
+
+(ert-deftest hel-keymap-test-leader-to-native-readme ()
+  (pcase-dolist (`(,leader . ,native) hel-keymap-test--readme-table)
+    (should (equal (hel-keymap-leader-to-native leader) native))))
+
+(ert-deftest hel-keymap-test-native-to-leader-readme ()
+  (pcase-dolist (`(,leader . ,native) hel-keymap-test--readme-table)
+    (should (equal (hel-keymap-native-to-leader native) leader))))
+
+(ert-deftest hel-keymap-test-leader-alternatives ()
+  "Several leader sequences may produce one native sequence."
+  (should (equal (hel-keymap-leader-to-native "SPC c c") "C-c C-c"))
+  (should (equal (hel-keymap-leader-to-native "SPC SPC") "C-c C-c"))
+  ;; The canonical inverse is the shortest one.
+  (should (equal (hel-keymap-native-to-leader "C-c C-c") "SPC SPC")))
+
+(ert-deftest hel-keymap-test-shift ()
+  (should (equal (hel-keymap-native-to-leader "C-c C-S-k") "SPC c K"))
+  (should (equal (hel-keymap-leader-to-native "SPC c K") "C-c C-S-k"))
+  (should (equal (hel-keymap-native-to-leader "C-M-S-k") "SPC g K")))
+
+(ert-deftest hel-keymap-test-incomplete-and-service ()
+  (should-not (hel-keymap-leader-to-native "SPC c"))
+  (should-not (hel-keymap-leader-to-native "SPC x x"))
+  (should-not (hel-keymap-leader-to-native "SPC m"))
+  (should (equal (hel-keymap-leader-label "SPC x x") "C-x C-"))
+  (should (equal (hel-keymap-leader-label "SPC c") "C-c C-"))
+  (should (equal (hel-keymap-leader-label "SPC m") "M-"))
+  (should-not (hel-keymap-leader-to-native-state "SPC a DEL")))
+
+(ert-deftest hel-keymap-test-unreachable ()
+  (let ((meta-p (hel-keymap-meta-available-in global-map)))
+    (dolist (native '("C-c m" "C-c g" "C-c c" "C-c x" "C-c SPC" "C-c DEL"
+                      "C-x x u" "C-s" "<f5>"))
+      (should (eq 'unreachable
+                  (plist-get (hel-keymap-native-to-leader-explain native meta-p)
+                             :status))))
+    ;; `g' after M-g is the C-M- layer, because M-g has M- bindings
+    ;; (M-g M-g).  So M-g g is reachable only as M-g M-g.
+    (should (eq 'unreachable
+                (plist-get (hel-keymap-native-to-leader-explain "M-g g" meta-p)
+                           :status)))
+    (should (equal (hel-keymap-native-to-leader "M-g M-g" meta-p)
+                   "SPC m g m g"))))
+
+(ert-deftest hel-keymap-test-modifier-status ()
+  (let ((e (hel-keymap-native-to-leader-explain "C-c M-x")))
+    (should (eq (plist-get e :status) 'modifier))
+    (should (equal (plist-get e :leader) "SPC M-x"))))
+
+(ert-deftest hel-keymap-test-round-trip-global-map ()
+  "Every usable translation maps back to its native sequence."
+  (let ((meta-p (hel-keymap-meta-available-in global-map)))
+    (dolist (r (hel-keymap-records 'global-map))
+      (when (memq (plist-get r :status) '(ok modifier))
+        (should (equal (hel-keymap-leader-to-native (plist-get r :leader) meta-p)
+                       (plist-get r :native)))))))
+
+;;; Cross-validation against the real hel-leader interpreter
+
+(defun hel-keymap-test--run-hel-leader (leader)
+  "Feed LEADER keys to the real hel-leader state machine.
+Return the command it finds, or nil."
+  (let ((hel-leader--keys nil)
+        (hel-leader--pending-modifier nil)
+        (hel-leader--command nil)
+        (hel-leader-echo nil)
+        (which-key-mode nil)
+        (result nil))
+    (catch 'done
+      (dolist (key (cdr (split-string leader " ")))
+        (setq result (hel-leader--handle-input-event
+                      (aref (key-parse key) 0)))
+        (when (eq result :quit) (throw 'done nil))))
+    hel-leader--command))
+
+(ert-deftest hel-keymap-test-matches-hel-leader-interpreter ()
+  "For every usable global-map record, hel-leader finds the same command."
+  (let ((mismatches nil) (checked 0))
+    (with-temp-buffer
+      (dolist (r (hel-keymap-records 'global-map))
+        (when (memq (plist-get r :status) '(ok modifier))
+          (cl-incf checked)
+          (let ((cmd (let ((inhibit-message t))
+                       (hel-keymap-test--run-hel-leader (plist-get r :leader)))))
+            (unless (eq cmd (plist-get r :command))
+              (push (list (plist-get r :leader) (plist-get r :native)
+                          cmd (plist-get r :command))
+                    mismatches))))))
+    (message "hel-keymap: cross-checked %d global-map bindings" checked)
+    (should (> checked 100))
+    (should (null mismatches))))
+
+;;; Conflicts
+
+(ert-deftest hel-keymap-test-conflicts ()
+  (let* ((records (list (list :native "C-c a" :leader "SPC a" :command 'a :status 'ok)
+                        (list :native "C-c a b" :leader "SPC a b" :command 'b :status 'ok)
+                        (list :native "C-c q" :leader "SPC q" :command 'c :status 'ok)
+                        (list :native "C-c q" :leader "SPC q" :command 'd :status 'ok)))
+         (marked (hel-keymap-detect-conflicts records)))
+    (should (eq (plist-get (nth 0 marked) :status) 'prefix-conflict))
+    (should (eq (plist-get (nth 1 marked) :status) 'ok))
+    (should (eq (plist-get (nth 2 marked) :status) 'ok))
+    (should (eq (plist-get (nth 3 marked) :status) 'duplicate))))
+
+;;; Generated keymaps
+
+(defvar-keymap hel-keymap-test-mode-map
+  "C-c C-z" #'hel-keymap-test-cmd
+  "C-c z"   #'hel-keymap-test-cmd2
+  "C-x C-z" #'hel-keymap-test-cmd2)
+
+(defun hel-keymap-test-cmd () (interactive) 'cmd)
+(defun hel-keymap-test-cmd2 () (interactive) 'cmd2)
+
+(define-derived-mode hel-keymap-test-mode fundamental-mode "HKT")
+
+(ert-deftest hel-keymap-test-build ()
+  (let ((map (hel-keymap-build (hel-keymap-records 'hel-keymap-test-mode-map))))
+    (should (eq (keymap-lookup map "c z") #'hel-keymap-test-cmd))
+    (should (eq (keymap-lookup map "z") #'hel-keymap-test-cmd2))
+    (should (eq (keymap-lookup map "x x z") #'hel-keymap-test-cmd2))
+    ;; Prefix labels carry the native prefix, for which-key.
+    ;; Stored as (LABEL . KEYMAP) menu items; `lookup-key' strips them.
+    (should (equal (cadr (assq ?c map)) "C-c C-"))
+    (should (equal (cadr (assq ?x map)) "C-x"))
+    (should (equal (cadr (assq ?x (cddr (assq ?x map)))) "C-x C-"))))
+
+(ert-deftest hel-keymap-test-write-file ()
+  (let ((file (make-temp-file "hel-keymap" nil ".el")))
+    (unwind-protect
+        (progn
+          (hel-keymap-write-file file '(hel-keymap-test-mode-map))
+          (load file nil t)
+          (should (keymapp (symbol-value 'hel-keymap-hel-keymap-test-mode-map-spc-map)))
+          (should (eq (keymap-lookup (symbol-value 'hel-keymap-hel-keymap-test-mode-map-spc-map)
+                                     "c z")
+                      #'hel-keymap-test-cmd))
+          (should (consp (symbol-value
+                          'hel-keymap-hel-keymap-test-mode-map-spc-map-records))))
+      (delete-file file))))
+
+;;; Activation
+
+(defmacro hel-keymap-test--with-mode (&rest body)
+  `(let ((hel-keymap-source-keymaps '(global-map hel-keymap-test-mode-map)))
+     (unwind-protect
+         (progn (hel-mode 1)
+                (hel-keymap-mode 1)
+                ,@body)
+       (hel-keymap-mode -1)
+       (hel-mode -1))))
+
+(defun hel-keymap-test--refresh ()
+  (hel-update-active-keymaps))
+
+(ert-deftest hel-keymap-test-activation-global ()
+  (hel-keymap-test--with-mode
+   (with-temp-buffer
+     (hel-local-mode 1)
+     (hel-keymap-test--refresh)
+     (should (eq hel-state 'normal))
+     (should (eq (key-binding (kbd "SPC x x f")) #'find-file))
+     (should (eq (key-binding (kbd "SPC m x")) #'execute-extended-command))
+     ;; Discoverability: `where-is' finds the SPC sequence.
+     (should (member (key-parse "SPC x x f")
+                     (where-is-internal #'find-file nil nil t))))))
+
+(ert-deftest hel-keymap-test-activation-mode-local ()
+  (hel-keymap-test--with-mode
+   (with-temp-buffer
+     (hel-keymap-test-mode)
+     (hel-local-mode 1)
+     (hel-keymap-test--refresh)
+     (should (eq (key-binding (kbd "SPC c z")) #'hel-keymap-test-cmd))
+     (should (eq (key-binding (kbd "SPC z")) #'hel-keymap-test-cmd2))
+     ;; Global translations still work beside the mode-local ones.
+     (should (eq (key-binding (kbd "SPC x x f")) #'find-file)))
+   (with-temp-buffer
+     (hel-local-mode 1)
+     (hel-keymap-test--refresh)
+     ;; Mode-local bindings do not leak into other buffers.
+     (should-not (eq (key-binding (kbd "SPC c z")) #'hel-keymap-test-cmd)))))
+
+(ert-deftest hel-keymap-test-insert-state-untouched ()
+  (hel-keymap-test--with-mode
+   (with-temp-buffer
+     (hel-local-mode 1)
+     (hel-insert-state 1)
+     (hel-keymap-test--refresh)
+     (should (eq (key-binding (kbd "SPC")) #'self-insert-command)))))
+
+(ert-deftest hel-keymap-test-deactivation-restores ()
+  (with-temp-buffer
+    (hel-keymap-test--with-mode
+     (hel-local-mode 1)
+     (hel-keymap-test--refresh)
+     (should (keymapp (key-binding (kbd "SPC")))))
+    (hel-mode 1)
+    (unwind-protect
+        (progn
+          (hel-local-mode 1)
+          (hel-keymap-test--refresh)
+          (should (eq (key-binding (kbd "SPC")) #'hel-leader))
+          ;; The source keymap itself was never changed.
+          (should (eq (keymap-lookup hel-keymap-test-mode-map "C-c C-z")
+                      #'hel-keymap-test-cmd)))
+      (hel-mode -1))))
+
+;;; Validation of editing semantics and discoverability
+
+(defvar hel-keymap-test--log nil)
+(defun hel-keymap-test-log-cmd () (interactive)
+  (push (list 'cmd current-prefix-arg) hel-keymap-test--log))
+(defvar-keymap hel-keymap-test-log-mode-map "C-c C-p" #'hel-keymap-test-log-cmd)
+(define-derived-mode hel-keymap-test-log-mode fundamental-mode "HKL")
+
+(defvar-keymap hel-keymap-test-minor-map
+  "C-c k" #'hel-keymap-test-log-cmd
+  "C-c C-p" #'ignore)
+(define-minor-mode hel-keymap-test-minor "Not a hel-keymap source."
+  :keymap hel-keymap-test-minor-map)
+
+(defun hel-keymap-test--run (keys)
+  "Run KEYS as a keyboard macro in a fresh Hel buffer; return the log."
+  (setq hel-keymap-test--log nil)
+  (let ((buf (get-buffer-create "*hel-keymap-test*")))
+    (switch-to-buffer buf)
+    (hel-keymap-test-log-mode)
+    (hel-local-mode 1)
+    (hel-update-active-keymaps)
+    (let ((inhibit-message t))
+      (condition-case err
+          (execute-kbd-macro (key-parse keys))
+        (error (push (list 'error (error-message-string err)) hel-keymap-test--log))))
+    (kill-buffer buf)
+    (reverse hel-keymap-test--log)))
+
+(defmacro hel-keymap-test--with-log-mode (on &rest body)
+  (declare (indent 1))
+  `(let ((hel-keymap-source-keymaps '(global-map hel-keymap-test-log-mode-map)))
+     (unwind-protect
+         (progn (hel-mode 1)
+                (when ,on (hel-keymap-mode 1))
+                ,@body)
+       (hel-keymap-mode -1)
+       (hel-mode -1))))
+
+(ert-deftest hel-keymap-test-semantics-match-hel-leader ()
+  "Plain execution and numeric prefix arguments behave like hel-leader."
+  (dolist (keys '("SPC c p" "4 SPC c p"))
+    (should (equal (hel-keymap-test--with-log-mode nil (hel-keymap-test--run keys))
+                   (hel-keymap-test--with-log-mode t (hel-keymap-test--run keys))))))
+
+(ert-deftest hel-keymap-test-repeat ()
+  "`repeat' (SPC x z = C-x z) repeats the translated command.
+With hel-leader it re-runs `hel-leader' itself instead."
+  (should (equal (hel-keymap-test--with-log-mode t
+                   (hel-keymap-test--run "SPC c p SPC x z"))
+                 '((cmd nil) (cmd nil))))
+  (should-not (equal (hel-keymap-test--with-log-mode nil
+                       (hel-keymap-test--run "SPC c p SPC x z"))
+                     '((cmd nil) (cmd nil)))))
+
+(ert-deftest hel-keymap-test-which-key ()
+  (require 'which-key)
+  (hel-keymap-test--with-log-mode t
+    (with-temp-buffer
+      (hel-keymap-test-log-mode)
+      (hel-local-mode 1)
+      (hel-update-active-keymaps)
+      (let ((entries (mapcar (lambda (x) (substring-no-properties
+                                          (concat (nth 0 x) " " (nth 2 x))))
+                             (which-key--get-bindings (key-parse "SPC")))))
+        ;; Groups are labeled with the native prefix they stand for.
+        (should (member "x +C-x" entries))
+        (should (member "c +C-c C-" entries))
+        (should (member "m +M-" entries)))
+      (should (member "p hel-keymap-test-log-cmd"
+                      (mapcar (lambda (x) (substring-no-properties
+                                           (concat (nth 0 x) " " (nth 2 x))))
+                              (which-key--get-bindings (key-parse "SPC c"))))))))
+
+(ert-deftest hel-keymap-test-describe-key ()
+  (hel-keymap-test--with-mode
+   (with-temp-buffer
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (let ((inhibit-message t))
+       (describe-key (key-parse "SPC x x f")))
+     (with-current-buffer (help-buffer)
+       (goto-char (point-min))
+       (should (looking-at-p "SPC x x f runs the command find-file")))
+     (should (string-prefix-p "SPC x x f"
+                              (substitute-command-keys "\\[find-file]"))))))
+
+(ert-deftest hel-keymap-test-limitation-unlisted-keymaps ()
+  "Known limitation: keymaps outside `hel-keymap-source-keymaps'.
+Their C-c bindings are unreachable through SPC (hel-leader reaches
+them), and their precedence over listed keymaps is lost because the
+generated maps live in Hel's emulation keymaps."
+  (hel-keymap-test--with-log-mode t
+    (with-temp-buffer
+      (hel-keymap-test-log-mode)
+      (hel-keymap-test-minor 1)
+      (hel-local-mode 1)
+      (hel-update-active-keymaps)
+      (should (eq (key-binding (kbd "C-c k")) #'hel-keymap-test-log-cmd))
+      (should-not (key-binding (key-parse "SPC k")))
+      (should (eq (key-binding (kbd "C-c C-p")) #'ignore))
+      (should (eq (key-binding (key-parse "SPC c p")) #'hel-keymap-test-log-cmd)))))
+
+(ert-deftest hel-keymap-test-limitation-snapshot ()
+  "Known limitation: bindings added after activation are not seen."
+  (hel-keymap-test--with-log-mode t
+    (unwind-protect
+        (with-temp-buffer
+          (hel-keymap-test-log-mode)
+          (hel-local-mode 1)
+          (keymap-set hel-keymap-test-log-mode-map "C-c C-n" #'ignore)
+          (hel-update-active-keymaps)
+          (should-not (key-binding (key-parse "SPC c n")))
+          ;; Toggling regenerates.
+          (hel-keymap-mode -1)
+          (hel-keymap-mode 1)
+          (hel-update-active-keymaps)
+          (should (eq (key-binding (key-parse "SPC c n")) #'ignore)))
+      (keymap-unset hel-keymap-test-log-mode-map "C-c C-n" t))))
+
+(ert-deftest hel-keymap-test-unbound-source-skipped ()
+  (let ((hel-keymap-source-keymaps '(global-map hel-keymap-test-not-loaded-map))
+        (inhibit-message t))
+    (unwind-protect
+        (progn (hel-mode 1)
+               (hel-keymap-mode 1)
+               (should (equal hel-keymap--skipped '(hel-keymap-test-not-loaded-map))))
+      (hel-keymap-mode -1)
+      (hel-mode -1))))
+
+;; Command remapping applies to generated bindings like to native ones.
+(ert-deftest hel-keymap-test-remap ()
+  (hel-keymap-test--with-log-mode t
+    (unwind-protect
+        (with-temp-buffer
+          (hel-keymap-test-log-mode)
+          (hel-local-mode 1)
+          (keymap-set hel-keymap-test-log-mode-map "<remap> <find-file>" #'ignore)
+          (hel-update-active-keymaps)
+          (should (eq (key-binding (kbd "C-x C-f")) #'ignore))
+          (should (eq (key-binding (key-parse "SPC x x f")) #'ignore)))
+      (keymap-unset hel-keymap-test-log-mode-map "<remap> <find-file>" t))))
+
+(provide 'hel-keymap-test)
+;;; hel-keymap-test.el ends here
