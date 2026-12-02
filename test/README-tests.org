@@ -1,0 +1,11 @@
+* Running the hel-keymap tests
+
+#+begin_src sh
+emacs -Q --batch \
+  -L . -L path/to/hel -L path/to/dash -L path/to/s \
+  -L path/to/avy -L path/to/pcre2el -L path/to/ultra-scroll \
+  -L path/to/which-key \
+  -l test/hel-keymap-test.el -f ert-run-tests-batch-and-exit
+#+end_src
+
+which-key is only needed on Emacs 29 (it is built in from Emacs 30).
