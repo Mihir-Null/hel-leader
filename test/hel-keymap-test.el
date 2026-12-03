@@ -305,7 +305,9 @@ With hel-leader it re-runs `hel-leader' itself instead."
         ;; Groups are labeled with the native prefix they stand for.
         (should (member "x +C-x" entries))
         (should (member "c +C-c C-" entries))
-        (should (member "m +M-" entries)))
+        (should (member "m +M-" entries))
+        ;; The fallback default bindings are hidden.
+        (should-not (cl-find-if (lambda (e) (string-match-p "fallback" e)) entries)))
       (should (member "p hel-keymap-test-log-cmd"
                       (mapcar (lambda (x) (substring-no-properties
                                            (concat (nth 0 x) " " (nth 2 x))))
@@ -324,38 +326,124 @@ With hel-leader it re-runs `hel-leader' itself instead."
      (should (string-prefix-p "SPC x x f"
                               (substitute-command-keys "\\[find-file]"))))))
 
-(ert-deftest hel-keymap-test-limitation-unlisted-keymaps ()
-  "Known limitation: keymaps outside `hel-keymap-source-keymaps'.
-Their C-c bindings are unreachable through SPC (hel-leader reaches
-them), and their precedence over listed keymaps is lost because the
-generated maps live in Hel's emulation keymaps."
-  (hel-keymap-test--with-log-mode t
-    (with-temp-buffer
-      (hel-keymap-test-log-mode)
-      (hel-keymap-test-minor 1)
-      (hel-local-mode 1)
-      (hel-update-active-keymaps)
-      (should (eq (key-binding (kbd "C-c k")) #'hel-keymap-test-log-cmd))
-      (should-not (key-binding (key-parse "SPC k")))
-      (should (eq (key-binding (kbd "C-c C-p")) #'ignore))
-      (should (eq (key-binding (key-parse "SPC c p")) #'hel-keymap-test-log-cmd)))))
+(defun hel-keymap-test--run-with-minor (keys)
+  "Like `hel-keymap-test--run', with `hel-keymap-test-minor' enabled."
+  (let ((hel-keymap-test-log-mode-hook (list (lambda () (hel-keymap-test-minor 1)))))
+    (hel-keymap-test--run keys)))
 
-(ert-deftest hel-keymap-test-limitation-snapshot ()
-  "Known limitation: bindings added after activation are not seen."
+(defmacro hel-keymap-test--with-auto-mode (&rest body)
+  `(let ((hel-keymap-source-keymaps 'auto))
+     (unwind-protect
+         (progn (hel-mode 1)
+                (hel-keymap-mode 1)
+                ,@body)
+       (hel-keymap-mode -1)
+       (hel-mode -1))))
+
+(ert-deftest hel-keymap-test-auto-detects-minor-modes ()
+  "In `auto' mode, enabled minor mode maps are translated, and their
+precedence over the major mode map is the native one."
+  (hel-keymap-test--with-auto-mode
+   (with-temp-buffer
+     (hel-keymap-test-log-mode)
+     (hel-keymap-test-minor 1)
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (should (eq (key-binding (key-parse "SPC k")) #'hel-keymap-test-log-cmd))
+     (should (eq (key-binding (kbd "C-c C-p")) #'ignore))
+     (should (eq (key-binding (key-parse "SPC c p")) #'ignore))
+     ;; Major mode and global bindings are translated too.
+     (should (eq (key-binding (key-parse "SPC x x f")) #'find-file)))))
+
+(ert-deftest hel-keymap-test-auto-is-lazy ()
+  "Nothing is translated until a keymap is active in a Hel buffer."
+  (hel-keymap-test--with-auto-mode
+   (should-not (gethash hel-keymap-test-minor-map hel-keymap--cache))
+   (with-temp-buffer
+     (hel-keymap-test-log-mode)
+     (hel-keymap-test-minor 1)
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (should (gethash hel-keymap-test-minor-map hel-keymap--cache)))))
+
+(ert-deftest hel-keymap-test-cache-hit ()
+  "An unchanged keymap is not translated again."
+  (hel-keymap-test--with-auto-mode
+   (with-temp-buffer
+     (hel-keymap-test-log-mode)
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (let ((entry (gethash hel-keymap-test-log-mode-map hel-keymap--cache)))
+       (should entry)
+       (hel-update-active-keymaps)
+       (should (eq entry (gethash hel-keymap-test-log-mode-map hel-keymap--cache)))))))
+
+(ert-deftest hel-keymap-test-staleness ()
+  "Changing a keymap regenerates its translation on next use, and only its."
+  (hel-keymap-test--with-auto-mode
+   (unwind-protect
+       (with-temp-buffer
+         (hel-keymap-test-log-mode)
+         (hel-local-mode 1)
+         (hel-update-active-keymaps)
+         (let ((global-entry (gethash global-map hel-keymap--cache)))
+           (keymap-set hel-keymap-test-log-mode-map "C-c C-n" #'ignore)
+           (hel-update-active-keymaps)
+           (should (eq (key-binding (key-parse "SPC c n")) #'ignore))
+           ;; global-map was not touched, so its translation is reused.
+           (should (eq global-entry (gethash global-map hel-keymap--cache))))
+         ;; Changes inside a prefix submap count too.
+         (keymap-set ctl-x-4-map "C-z" #'ignore)
+         (hel-update-active-keymaps)
+         (should (eq (key-binding (key-parse "SPC x 4 C-z")) #'ignore)))
+     (keymap-unset ctl-x-4-map "C-z" t)
+     (keymap-unset hel-keymap-test-log-mode-map "C-c C-n" t))))
+
+(ert-deftest hel-keymap-test-refresh-and-purge ()
+  (hel-keymap-test--with-auto-mode
+   (with-temp-buffer
+     (hel-keymap-test-log-mode)
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (let ((inhibit-message t))
+       (hel-keymap-refresh))
+     ;; Refresh regenerates in Hel buffers right away.
+     (should (gethash global-map hel-keymap--cache))
+     (let ((inhibit-message t))
+       (hel-keymap-purge))
+     (should hel-keymap-mode)
+     (hel-update-active-keymaps)
+     (should (eq (key-binding (key-parse "SPC x x f")) #'find-file)))))
+
+(ert-deftest hel-keymap-test-fallback-unlisted-keymap ()
+  "With an explicit source list, unlisted keymaps are reached through
+the hel-leader fallback."
   (hel-keymap-test--with-log-mode t
-    (unwind-protect
-        (with-temp-buffer
-          (hel-keymap-test-log-mode)
-          (hel-local-mode 1)
-          (keymap-set hel-keymap-test-log-mode-map "C-c C-n" #'ignore)
-          (hel-update-active-keymaps)
-          (should-not (key-binding (key-parse "SPC c n")))
-          ;; Toggling regenerates.
-          (hel-keymap-mode -1)
-          (hel-keymap-mode 1)
-          (hel-update-active-keymaps)
-          (should (eq (key-binding (key-parse "SPC c n")) #'ignore)))
-      (keymap-unset hel-keymap-test-log-mode-map "C-c C-n" t))))
+    (should (equal (hel-keymap-test--run-with-minor "SPC k") '((cmd nil))))
+    (should (equal (hel-keymap-test--run-with-minor "4 SPC k") '((cmd 4))))))
+
+(ert-deftest hel-keymap-test-fallback-default-binding ()
+  (hel-keymap-test--with-auto-mode
+   (with-temp-buffer
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (should (eq (key-binding (key-parse "SPC x 9") t) #'hel-keymap-fallback))
+     (should (eq (key-binding (key-parse "SPC DEL") t) #'hel-keymap-fallback))
+     ;; Generated bindings still win over the fallback.
+     (should (eq (key-binding (key-parse "SPC x x f") t) #'find-file)))))
+
+(ert-deftest hel-keymap-test-fallback-del-undoes-key ()
+  "DEL inside a SPC sequence undoes the last key, as in hel-leader."
+  (hel-keymap-test--with-log-mode t
+    (should (equal (hel-keymap-test--run "SPC x DEL c p") '((cmd nil))))))
+
+(ert-deftest hel-keymap-test-fallback-off ()
+  (let ((hel-keymap-fallback nil))
+    (hel-keymap-test--with-log-mode t
+      (with-temp-buffer
+        (hel-local-mode 1)
+        (hel-update-active-keymaps)
+        (should-not (key-binding (key-parse "SPC x 9") t))))))
 
 (ert-deftest hel-keymap-test-unbound-source-skipped ()
   (let ((hel-keymap-source-keymaps '(global-map hel-keymap-test-not-loaded-map))
@@ -363,6 +451,9 @@ generated maps live in Hel's emulation keymaps."
     (unwind-protect
         (progn (hel-mode 1)
                (hel-keymap-mode 1)
+               (with-temp-buffer
+                 (hel-local-mode 1)
+                 (hel-update-active-keymaps))
                (should (equal hel-keymap--skipped '(hel-keymap-test-not-loaded-map))))
       (hel-keymap-mode -1)
       (hel-mode -1))))
