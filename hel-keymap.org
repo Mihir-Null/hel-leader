@@ -1,0 +1,181 @@
+* hel-keymap (experimental)
+
+=hel-keymap.el= checks whether hel-leader v2's translation grammar can be
+compiled into ordinary Emacs prefix keymaps, so that translated =SPC= bindings
+become visible to =describe-key=, =where-is=, =describe-bindings=, Helpful and
+which-key.
+
+It is an independent file.  =hel-leader.el= does not load it, and loading it
+changes nothing until =hel-keymap-mode= is enabled.
+
+** Usage
+
+#+begin_src emacs-lisp
+(require 'hel-keymap)
+;; Enable once init is done.  Enabling is cheap: nothing is translated
+;; until a buffer needs it.
+(add-hook 'emacs-startup-hook #'hel-keymap-mode)
+#+end_src
+
+How it works:
+
+- *Automatic detection.*  Just before Hel rebuilds a buffer's active keymaps
+  (~hel-update-active-keymaps~, which runs on state changes and whenever the
+  active keymaps change), every keymap active there (the global map, the major
+  mode map and each enabled minor mode map) gets a generated =SPC= prefix map in
+  its Hel nested keymaps for the =normal= and =emacs= states
+  (=hel-keymap-states=).  This is the mechanism Hel Collection uses for mode
+  bindings, so native precedence carries over: =org-mode-map='s =C-c C-t= is
+  =SPC c t= only in Org buffers, and a minor mode still wins over the major mode.
+  Deferred packages are picked up the first time their keymaps are active.
+- *Cache.*  Translations are cached per keymap object.  hel-keymap advises
+  ~define-key~ and ~set-keymap-parent~; a change to a keymap, any of its prefix
+  submaps or a parent marks its translation stale, and it is regenerated the
+  next time it is active.  Other keymaps keep their cached translation.
+- *Fallback.*  The main Hel state maps get a skeleton =SPC= map whose default
+  bindings send every sequence no generated map covers to hel-leader's runtime
+  translation (~hel-keymap-fallback~).  This keeps full hel-leader coverage
+  (text-property keymaps, keys hel-keymap cannot express) and brings back =DEL=
+  (undo last key) and =ESC= (quit) inside =SPC= sequences.  which-key hides the
+  fallback entries.  Set ~hel-keymap-fallback~ to nil to turn it off.
+- *Manual backup.*  ~hel-keymap-refresh~ regenerates all translations;
+  ~hel-keymap-purge~ removes every generated map and clears the cache.
+- To translate only some keymaps, set ~hel-keymap-source-keymaps~ to a list of
+  keymap symbols instead of =auto=.  The rest is then reached through the
+  fallback.
+
+Disabling the mode restores every =SPC= binding it replaced.  Source bindings
+are never modified, and insert state is untouched.
+
+** Commands and API
+
+| Function                              | Purpose                                                             |
+|---------------------------------------+---------------------------------------------------------------------|
+| ~hel-keymap-native-to-leader~         | ="C-x C-f"= → ="SPC x x f"=, or nil if hel-leader cannot reach it   |
+| ~hel-keymap-native-to-leader-explain~ | Same, with =:status= and =:reason=                                  |
+| ~hel-keymap-leader-to-native~         | ="SPC x x f"= → ="C-x C-f"=                                         |
+| ~hel-keymap-leader-label~             | Label for a prefix: ="SPC x x"= → ="C-x C-"=                        |
+| ~hel-keymap-records~                  | Translation records for one keymap, with conflicts marked          |
+| ~hel-keymap-build~                    | Sparse =SPC= keymap from records                                    |
+| ~hel-keymap-write-file~               | Write records and =defvar-keymap= forms as readable Elisp           |
+| ~hel-keymap-translate~ (command)      | Echo the translation of a native or =SPC= key sequence              |
+| ~hel-keymap-report~ (command)         | Read-only table of all records for a keymap                         |
+| ~hel-keymap-refresh~ (command)        | Regenerate all cached translations                                  |
+| ~hel-keymap-purge~ (command)          | Remove all generated maps and clear the cache                       |
+
+Both translation directions take an optional predicate that says whether a
+native prefix has =M-= bindings, because that decides whether =m= and =g= act
+as modifier prefixes (see ~hel-keymap-meta-available-in~).  Native → leader
+results are always verified by translating back, so the two directions cannot
+disagree.
+
+A record looks like:
+
+#+begin_src emacs-lisp
+(:native "C-x C-f" :leader "SPC x x f" :status ok :reason nil
+ :command find-file :keymap global-map)
+#+end_src
+
+=:status= is one of:
+- =ok= — reachable with modifier-free keys.
+- =modifier= — reachable only by holding a modifier after =SPC=
+  (=C-c M-x= → =SPC M-x=).  Included in the generated map.
+- =unreachable= — hel-leader cannot send it (see below).  Not included.
+- =duplicate=, =prefix-conflict= — clashes inside one generated map.  Not included.
+
+** Validation findings
+
+Environment: Emacs 29.3, Hel and hel-leader at upstream HEAD, which-key and
+Helpful from their repositories, =emacs -Q=.  Tests in
+=test/hel-keymap-test.el= (31 ERT tests).
+
+*** Translation fidelity
+
+- All 10 README examples translate correctly in both directions.
+- *Cross-check against the real interpreter:* for each of the 435 reachable
+  =global-map= bindings, the generated =SPC= sequence was fed to
+  ~hel-leader--handle-input-event~.  hel-leader found the same command for all
+  435.
+- =global-map= in =emacs -Q= + Hel: 452 records, 393 =ok=, 41 =modifier=,
+  18 =unreachable=, no duplicates or prefix conflicts.  Generation takes about
+  100 ms.
+- Bindings hel-leader v2 cannot reach, which the report now makes visible:
+  - =C-x x …= (7 bindings, e.g. =C-x x u= ~rename-uniquely~): =SPC x x= is the =C-x C-= layer.
+  - =C-c m=, =C-c g=, =C-c c=, =C-c x=, =C-c SPC=: those keys are hel-leader's own.
+  - =m= / =g= after any prefix that has =M-= bindings: =C-x m= (~compose-mail~),
+    =C-x r m= (~bookmark-set~), =C-x r g=, =M-g g= (only =M-g M-g= is reachable).
+  - Sequences containing =DEL= or =ESC=, which hel-leader uses for undo/quit.
+
+*** Discoverability (the goal of the experiment)
+
+| Facility              | hel-leader (runtime)               | hel-keymap (generated)                              |
+|-----------------------+------------------------------------+-----------------------------------------------------|
+| =describe-key SPC x x f= | via ~hel-leader-describe-key~ only | "SPC x x f runs the command find-file"             |
+| =where-is=, =\[cmd]=     | native keys only                   | =SPC= sequence listed first                         |
+| =describe-bindings=     | =SPC hel-leader=                     | every =SPC …= binding listed                          |
+| Helpful (~helpful-key~) | via ~hel-leader-describe-key~        | works directly                                      |
+| which-key               | custom popup code in hel-leader    | stock which-key; groups labeled =+C-x=, =+C-c C-=, =+M-= |
+| =C-h= after a prefix    | not available                      | native ~describe-prefix-bindings~                     |
+
+Side effect: because =where-is= now prefers =SPC= sequences, docstrings
+rendered with =\[…]= show =SPC x )= instead of =C-x )= in Hel normal-state
+buffers.  =where-is= also lists Hel's pseudo-keys (=<normal-state> SPC c p=);
+that comes from Hel's nested-keymap mechanism and already applies to Hel
+Collection bindings.
+
+*** Editing semantics
+
+| Behavior                     | Result                                                                     |
+|------------------------------+----------------------------------------------------------------------------|
+| Plain execution              | Same command as hel-leader                                                 |
+| Numeric prefix (=4 SPC c p=) | Same prefix argument                                                       |
+| Command remapping            | Applied, as for any native key                                             |
+| =repeat= (=SPC x z=)         | *Better:* repeats the translated command. hel-leader repeats ~hel-leader~ itself |
+| Keyboard macros              | Replay (=execute-kbd-macro=) works; the semantics tests run through it. Recording was not tested in batch |
+| Multiple cursors             | Commands run through Hel's normal per-command dispatch; hel-leader also hands the found command to it. Not separately exercised |
+| Insert state                 | Untouched (=SPC= still inserts)                                            |
+| =DEL= after a prefix         | Same as hel-leader (handled by the fallback)                               |
+| =ESC= after a prefix         | Same as hel-leader (handled by the fallback); =C-g= quits natively         |
+| Echo area                    | Native =SPC x x-= instead of =hel-leader: C-x C-=                          |
+
+*** Performance (Emacs 29.3, =emacs -Q= + Hel + Org)
+
+| Operation                                      | Time         |
+|------------------------------------------------+--------------|
+| First sync in an Org buffer (global + Org)     | ~200 ms      |
+| Later syncs, nothing changed                   | ~0.3 ms (Hel alone: ~0.03 ms) |
+| Resync after a change to =org-mode-map=        | ~30 ms       |
+| ~define-key~ overhead from the advice          | ~7 µs a call |
+
+*** Limitations
+
+1. *Context-dependent =m= / =g=.*  Whether =m= after a prefix means =M-= is
+   decided at generation time from the keymap plus =global-map=.  hel-leader
+   decides at key time from all active maps, so the two can differ when another
+   active map adds =M-= bindings under that prefix.
+2. *Text-property and overlay keymaps* are not translated; their =C-c=
+   bindings are reached through the fallback only.
+3. Changes that bypass ~define-key~ (direct ~setcdr~ on keymap structure,
+   ~use-global-map~ to a new map) are not seen.  Run ~hel-keymap-refresh~.
+4. Nested =<normal-state>= entries are added to every translated keymap, so
+   ~where-is~ lists Hel pseudo-keys such as =<normal-state> SPC c p=.
+5. Hel's =C-h k= (~hel-leader-describe-key~) still works because it falls
+   through to ~describe-key~ / ~helpful-key~ when =SPC= is not ~hel-leader~.
+
+*** Static generation vs native composition vs runtime translation
+
+- *Runtime translation (hel-leader):* complete coverage of all active maps,
+  always current, context-exact.  Invisible to Emacs help facilities and
+  breaks =repeat=.
+- *Lazy per-keymap generation with fallback (this package):* fully native
+  for every active keymap; every help facility works and =repeat= improves.
+  Anything it cannot express falls through to runtime translation.
+- *Native composition (aliasing =SPC x= to the real =ctl-x-map=):* live for
+  layers where translation is the identity (=SPC x= → =C-x=, =SPC= → =C-c=), but
+  every modifier layer (=SPC x x=, =SPC c=, =SPC m=, =SPC g=) still needs a
+  generated map, and the C-c layer cannot alias mode-local =C-c= prefixes.
+  Not implemented; rejected during design.
+
+*Conclusion:* generated native bindings clearly improve discoverability, and
+they keep editing semantics (and fix =repeat=).  With lazy detection, the
+cache and the hel-leader fallback, coverage matches hel-leader.
