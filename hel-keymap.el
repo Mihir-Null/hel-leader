@@ -783,9 +783,11 @@ already have installed its own SPC map."
 
 (defun hel-keymap--refresh-hel-buffers ()
   (dolist (buf (buffer-list))
-    (with-current-buffer buf
-      (when (bound-and-true-p hel-local-mode)
-        (hel-update-active-keymaps)))))
+    ;; Updating one buffer can run code that kills a later one.
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when (bound-and-true-p hel-local-mode)
+          (hel-update-active-keymaps))))))
 
 (defun hel-keymap--enable ()
   (require 'hel)
