@@ -28,6 +28,13 @@
     ("SPC g S-left" . "C-M-S-left")
     ("SPC SPC"      . "C-c C-c")))
 
+(ert-deftest hel-keymap-test-split-valid-keys ()
+  "Function-key events with modifiers come out in `key-valid-p' form."
+  (should (equal (hel-keymap--split [C-m ?a]) '("C-<m>" "a")))
+  (should (equal (hel-keymap--split "C-x C-f") '("C-x" "C-f")))
+  (should (equal (hel-keymap--valid-key "<C-M-return>") "C-M-<return>"))
+  (should (equal (hel-keymap--valid-key "<f5>") "<f5>")))
+
 (ert-deftest hel-keymap-test-leader-to-native-readme ()
   (pcase-dolist (`(,leader . ,native) hel-keymap-test--readme-table)
     (should (equal (hel-keymap-leader-to-native leader) native))))

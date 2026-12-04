@@ -102,12 +102,23 @@ Same states in which `hel-leader' binds `SPC'."
 ;; Keys are strings that satisfy `key-valid-p', one key per string.  Key
 ;; sequences are lists of such strings.
 
+(defun hel-keymap--valid-key (key)
+  "Return KEY in the form `key-valid-p' accepts.
+`key-description' writes a modified function-key symbol such as the
+event C-m (distinct from the character C-m) as \"<C-m>\", which
+`key-valid-p' rejects; the valid spelling is \"C-<m>\"."
+  (if (and (not (key-valid-p key))
+           (string-match "\\`<\\(\\(?:[ACHMSs]-\\)+\\)\\([^>]+\\)>\\'" key))
+      (concat (match-string 1 key) "<" (match-string 2 key) ">")
+    key))
+
 (defun hel-keymap--split (keys)
-  "Return KEYS as a list of single key strings.
+  "Return KEYS as a list of single key strings that satisfy `key-valid-p'.
 KEYS is a string such as \"C-x C-f\", a list of strings, or a vector."
-  (cond ((vectorp keys) (split-string (key-description keys) " " t))
-        ((stringp keys) (split-string keys " " t))
-        (t keys)))
+  (mapcar #'hel-keymap--valid-key
+          (cond ((vectorp keys) (split-string (key-description keys) " " t))
+                ((stringp keys) (split-string keys " " t))
+                (t keys))))
 
 (defun hel-keymap--join (keys)
   (string-join keys " "))
