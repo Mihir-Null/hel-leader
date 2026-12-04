@@ -706,6 +706,17 @@ maps.  Text-property and overlay keymaps are not covered.  When
           (cl-remove-if-not (lambda (cell) (memq (car cell) wanted)) result))
       result)))
 
+(defun hel-keymap--own-binding (map key)
+  "KEY's binding in MAP itself, not inherited from MAP's parent.
+A mode map's nested Hel map inherits from its parent mode's nested
+map (`org-mode-map' from `outline-mode-map'), where this mode may
+already have installed its own SPC map."
+  (let ((parent (keymap-parent map)))
+    (unwind-protect
+        (progn (set-keymap-parent map nil)
+               (keymap-lookup map key))
+      (set-keymap-parent map parent))))
+
 (defun hel-keymap--install-in (keymap spc)
   "Put SPC under `SPC' in KEYMAP's nested maps for `hel-keymap-states'."
   (let ((hel-keymap--inhibit-tracking t))
@@ -716,7 +727,7 @@ maps.  Text-property and overlay keymaps are not covered.  When
           (unless (cl-find-if (lambda (e) (and (eq (nth 0 e) keymap)
                                                (eq (nth 1 e) state)))
                               hel-keymap--installed)
-            (push (list keymap state (and nested (keymap-lookup nested "SPC")))
+            (push (list keymap state (and nested (hel-keymap--own-binding nested "SPC")))
                   hel-keymap--installed))
           (hel-keymap-set keymap :state state "SPC" (cons "C-c" spc)))))))
 

@@ -28,6 +28,16 @@
     ("SPC g S-left" . "C-M-S-left")
     ("SPC SPC"      . "C-c C-c")))
 
+(ert-deftest hel-keymap-test-own-binding ()
+  "A binding inherited from the parent map is not the map's own."
+  (let ((parent (make-sparse-keymap))
+        (child (make-sparse-keymap)))
+    (define-key parent " " 'from-parent)
+    (set-keymap-parent child parent)
+    (should (eq (keymap-lookup child "SPC") 'from-parent))
+    (should-not (hel-keymap--own-binding child "SPC"))
+    (should (eq (keymap-parent child) parent))))
+
 (ert-deftest hel-keymap-test-split-valid-keys ()
   "Function-key events with modifiers come out in `key-valid-p' form."
   (should (equal (hel-keymap--split [C-m ?a]) '("C-<m>" "a")))
