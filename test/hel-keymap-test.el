@@ -347,6 +347,42 @@ With hel-leader it re-runs `hel-leader' itself instead."
                                            (concat (nth 0 x) " " (nth 2 x))))
                               (which-key--get-bindings (key-parse "SPC c"))))))))
 
+(defvar-keymap hel-keymap-test-other-mode-map
+  "C-c C-v C-a" #'hel-keymap-test-cmd
+  "C-c !" (define-keymap "a" #'hel-keymap-test-cmd2))
+(define-derived-mode hel-keymap-test-other-mode fundamental-mode "Other")
+
+(defun hel-keymap-test--which-key-entries (keys)
+  (mapcar (lambda (x) (substring-no-properties (concat (nth 0 x) " " (nth 2 x))))
+          (which-key--get-bindings (key-parse keys))))
+
+(ert-deftest hel-keymap-test-which-key-no-foreign-prefixes ()
+  "Prefixes another mode's SPC map added to the fallback skeleton do not
+show in which-key elsewhere as empty \"+prefix\" groups."
+  (require 'which-key)
+  (hel-keymap-test--with-auto-mode
+   (with-temp-buffer
+     (hel-keymap-test-other-mode)
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (should (member "! +C-c !" (hel-keymap-test--which-key-entries "SPC"))))
+   (with-temp-buffer
+     (fundamental-mode)
+     (hel-local-mode 1)
+     (hel-update-active-keymaps)
+     (let ((top (hel-keymap-test--which-key-entries "SPC"))
+           (c (hel-keymap-test--which-key-entries "SPC c")))
+       (should-not (cl-find-if (lambda (e) (string-match-p "prefix\\|fallback\\|\\`! " e)) top))
+       (should-not (cl-find-if (lambda (e) (string-match-p "\\`v " e)) c)))
+     ;; The hidden prefix still sends keys to hel-leader.
+     (should (eq (key-binding (key-parse "SPC ! a") t) #'hel-keymap-fallback)))))
+
+(ert-deftest hel-keymap-test-meta-prefix-name ()
+  "An M- prefix bound with a name is labeled with that name."
+  (let ((map (define-keymap "M-o" (cons "Outline" (define-keymap "a" #'ignore)))))
+    (should (equal (hel-keymap--native-prefix-name "M-o" map) "Outline"))
+    (should (equal (hel-keymap--esc-form (key-parse "C-M-g a")) [27 7 ?a]))))
+
 (ert-deftest hel-keymap-test-describe-key ()
   (hel-keymap-test--with-mode
    (with-temp-buffer

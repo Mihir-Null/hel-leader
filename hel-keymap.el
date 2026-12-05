@@ -513,6 +513,19 @@ in a prefix keymap."
 
 (declare-function which-key--maybe-replace "which-key" (key-binding))
 
+(defun hel-keymap--esc-form (keys)
+  "Return the key vector KEYS with every meta event written as ESC KEY.
+Keymaps store `M-g' under `ESC g', so that is where its name is."
+  (vconcat
+   (mapcan (lambda (ev)
+             (let ((mods (event-modifiers ev)))
+               (if (memq 'meta mods)
+                   (list ?\e (event-convert-list
+                               (append (remq 'meta mods)
+                                       (list (event-basic-type ev)))))
+                 (list ev))))
+           keys)))
+
 (defun hel-keymap--native-prefix-name (native &optional source)
   "Return a group name for the native prefix NATIVE (\"C-c b\"), or nil.
 Which-key's key-based replacement for NATIVE wins (what which-key shows
@@ -523,10 +536,10 @@ with in SOURCE (default `global-map'), as in
     (or (and (fboundp 'which-key--maybe-replace)
              (let ((name (cdr (which-key--maybe-replace (cons native "prefix")))))
                (and (stringp name) (not (equal name "prefix")) name)))
-        (let* ((keys (key-parse native))
+        (let* ((keys (hel-keymap--esc-form (key-parse native)))
                (parent (if (> (length keys) 1)
-                           (keymap-lookup (or source global-map)
-                                          (key-description (seq-take keys (1- (length keys)))))
+                           (lookup-key (or source global-map)
+                                       (seq-take keys (1- (length keys))))
                          (or source global-map)))
                (event (aref keys (1- (length keys))))
                name)
@@ -621,9 +634,13 @@ Requires the `hel-leader' package."
 
 (defvar hel-keymap-mode)
 
+(defconst hel-keymap--skeleton-prefix-name "hel-keymap-fallback"
+  "Name of skeleton prefixes that only lead to the fallback.")
+
 (defconst hel-keymap--which-key-hide
-  '((nil . "\\`hel-keymap-fallback\\'") . ignore)
-  "`which-key-replacement-alist' entry hiding fallback default bindings.")
+  '((nil . "\\`\\(?:group:\\)?hel-keymap-fallback\\'") . ignore)
+  "`which-key-replacement-alist' entry hiding fallback default bindings
+and skeleton prefixes that only lead to the fallback.")
 
 (defvar which-key-replacement-alist)
 
@@ -853,7 +870,11 @@ already have installed its own SPC map."
                            (let ((sub (lookup-key dst (vector event))))
                              (unless sub
                                (setq sub (define-keymap "<t>" #'hel-keymap-fallback))
-                               (define-key dst (vector event) sub))
+                               ;; Named so which-key can hide it: in a
+                               ;; buffer where no generated map has this
+                               ;; prefix, it holds only the fallback.
+                               (define-key dst (vector event)
+                                           (cons hel-keymap--skeleton-prefix-name sub)))
                              ;; A command of the skeleton's own stays.
                              (when (keymapp sub)
                                (mirror def sub))))))
