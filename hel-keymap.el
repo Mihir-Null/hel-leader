@@ -511,10 +511,39 @@ in a prefix keymap."
 
 ;;; Keymap generation
 
-(defun hel-keymap-build (records &optional meta-available-p)
+(declare-function which-key--maybe-replace "which-key" (key-binding))
+
+(defun hel-keymap--native-prefix-name (native &optional source)
+  "Return a group name for the native prefix NATIVE (\"C-c b\"), or nil.
+Which-key's key-based replacement for NATIVE wins (what which-key shows
+under NATIVE itself); otherwise the menu-item string NATIVE is bound
+with in SOURCE (default `global-map'), as in
+\(keymap-set map KEY (cons NAME PREFIX-MAP))."
+  (when (key-valid-p native)
+    (or (and (fboundp 'which-key--maybe-replace)
+             (let ((name (cdr (which-key--maybe-replace (cons native "prefix")))))
+               (and (stringp name) (not (equal name "prefix")) name)))
+        (let* ((keys (key-parse native))
+               (parent (if (> (length keys) 1)
+                           (keymap-lookup (or source global-map)
+                                          (key-description (seq-take keys (1- (length keys)))))
+                         (or source global-map)))
+               (event (aref keys (1- (length keys))))
+               name)
+          (when (keymapp parent)
+            (map-keymap (lambda (ev binding)
+                          (when (and (not name) (eq ev event)
+                                     (stringp (car-safe binding)))
+                            (setq name (car binding))))
+                        parent))
+          name))))
+
+(defun hel-keymap-build (records &optional meta-available-p source)
   "Return a sparse keymap holding the usable RECORDS.
-Keys are relative to `SPC'.  Every prefix is labeled with its native
-equivalent (for example \"C-x C-\"), which which-key displays."
+Keys are relative to `SPC'.  Every prefix is labeled for which-key with
+the group name of its native equivalent when it has one (see
+`hel-keymap--native-prefix-name'; SOURCE is the keymap RECORDS came
+from), else with the native equivalent itself (for example \"C-x C-\")."
   (let ((map (make-sparse-keymap))
         (prefixes nil))
     (dolist (r records)
@@ -527,7 +556,9 @@ equivalent (for example \"C-x C-\"), which which-key displays."
     (dolist (prefix (sort prefixes (lambda (a b) (< (length a) (length b)))))
       (let* ((key (hel-keymap--join prefix))
              (sub (keymap-lookup map key))
-             (label (hel-keymap-leader-label (cons "SPC" prefix) meta-available-p)))
+             (native (hel-keymap-leader-label (cons "SPC" prefix) meta-available-p))
+             (label (and native
+                         (or (hel-keymap--native-prefix-name native source) native))))
         (when (and (keymapp sub) label)
           (keymap-set map key (cons label sub)))))
     map))
@@ -663,7 +694,8 @@ they were last looked for.")
              (records (hel-keymap-records name keymap))
              (spc (and (cl-some #'hel-keymap--usable-p records)
                        (hel-keymap-build
-                        records (hel-keymap-meta-available-in keymap global-map))))
+                        records (hel-keymap-meta-available-in keymap global-map)
+                        keymap)))
              (entry (list :tick tick :spc spc :records records :name name
                           :watch (hel-keymap--watched-maps keymap))))
         (puthash keymap entry hel-keymap--cache)
