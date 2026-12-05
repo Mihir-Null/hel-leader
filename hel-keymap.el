@@ -34,12 +34,16 @@
 ;;    (`hel-keymap-build') or write it as readable Elisp
 ;;    (`hel-keymap-write-file').
 ;; 5. `hel-keymap-mode' translates keymaps lazily: just before Hel rebuilds
-;;    a buffer's active keymaps, every keymap active there (global, major
-;;    mode, enabled minor modes) gets a generated `SPC' map in its Hel nested
-;;    state keymaps, the same mechanism Hel Collection uses.  Native keymap
-;;    precedence and major-mode context are preserved.  Translations are
-;;    cached per keymap and regenerated when `define-key' changes the keymap,
-;;    one of its prefix submaps or a parent.  Original bindings are never
+;;    a buffer's active keymaps, every keymap active there (overlay or
+;;    text-property keymap at point, enabled minor modes, major mode,
+;;    global) gets a generated `SPC' map per Hel state in its Hel nested
+;;    state keymaps, the same mechanism Hel Collection uses.  Each keymap is
+;;    translated as hel-leader sees it in that state, with Hel's own state
+;;    keymaps first.  Native keymap precedence and major-mode context are
+;;    preserved.  Translations are cached per keymap and state and
+;;    regenerated when `define-key' changes the keymap, one of its prefix
+;;    submaps, a parent or a Hel state map; a buffer is re-synced after any
+;;    command that changed a keymap.  Original bindings are never
 ;;    modified, and disabling the mode restores the previous `SPC' bindings.
 ;; 6. `SPC' sequences that no generated map covers fall back to hel-leader's
 ;;    runtime translation (`hel-keymap-fallback').

@@ -483,6 +483,14 @@ normal state's `M-s', not the native `M-s' search prefix."
        (when (and m-s (not (keymapp m-s)))
          (should (eq (key-binding (key-parse "SPC m s") t) m-s)))))))
 
+(ert-deftest hel-keymap-test-skeleton-records ()
+  "The skeleton holds only keys Hel's main state map binds itself."
+  (require 'hel)
+  (dolist (state '(normal emacs))
+    (let ((main (hel-state-property state :keymap)))
+      (dolist (r (hel-keymap--skeleton-records state))
+        (should (hel-keymap--bound-p main (key-parse (plist-get r :native))))))))
+
 (ert-deftest hel-keymap-test-nested-state-binding ()
   "A mode's own Hel state binding wins over its native one under SPC."
   (hel-keymap-test--with-auto-mode
