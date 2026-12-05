@@ -503,6 +503,53 @@ precedence over the major mode map is the native one."
      (keymap-unset ctl-x-4-map "C-z" t)
      (keymap-unset hel-keymap-test-log-mode-map "C-c C-n" t))))
 
+(ert-deftest hel-keymap-test-rebind-seen-after-command ()
+  "A rebound or unbound key shows under SPC after the next command,
+without waiting for a Hel state or mode change."
+  (hel-keymap-test--with-auto-mode
+   (unwind-protect
+       (with-temp-buffer
+         (hel-keymap-test-log-mode)
+         (hel-local-mode 1)
+         (hel-update-active-keymaps)
+         (keymap-global-set "C-c q" #'hel-keymap-test-cmd)
+         (run-hooks 'post-command-hook)
+         (should (eq (key-binding (key-parse "SPC q")) #'hel-keymap-test-cmd))
+         (keymap-global-set "C-c q" #'hel-keymap-test-cmd2)
+         (run-hooks 'post-command-hook)
+         (should (eq (key-binding (key-parse "SPC q")) #'hel-keymap-test-cmd2))
+         (keymap-global-unset "C-c q" t)
+         (run-hooks 'post-command-hook)
+         (should-not (memq (key-binding (key-parse "SPC q") t)
+                           '(hel-keymap-test-cmd hel-keymap-test-cmd2))))
+     (keymap-global-unset "C-c q" t))))
+
+(defvar-keymap hel-keymap-test-lonely-map "C-c C-o" #'hel-keymap-test-cmd)
+(define-minor-mode hel-keymap-test-lonely "Test." :keymap hel-keymap-test-lonely-map)
+
+(ert-deftest hel-keymap-test-uninstall-when-empty ()
+  "A keymap that loses its last translatable binding loses its SPC map."
+  (hel-keymap-test--with-auto-mode
+   (unwind-protect
+       (with-temp-buffer
+         (hel-keymap-test-lonely 1)
+         (hel-local-mode 1)
+         (hel-update-active-keymaps)
+         (should (eq (key-binding (key-parse "SPC c o")) #'hel-keymap-test-cmd))
+         (keymap-unset hel-keymap-test-lonely-map "C-c C-o" t)
+         (run-hooks 'post-command-hook)
+         (should-not (eq (key-binding (key-parse "SPC c o") t) #'hel-keymap-test-cmd))
+         (should-not (hel-keymap--own-binding
+                      (hel-get-nested-hel-keymap hel-keymap-test-lonely-map 'normal t)
+                      "SPC")))
+     (keymap-set hel-keymap-test-lonely-map "C-c C-o" #'hel-keymap-test-cmd))))
+
+(ert-deftest hel-keymap-test-composed-parts-watched ()
+  "A change inside a part of a composed keymap regenerates it."
+  (let* ((part (define-keymap "C-c C-a" #'hel-keymap-test-cmd))
+         (composed (make-composed-keymap (list part))))
+    (should (memq part (hel-keymap--watched-maps composed)))))
+
 (ert-deftest hel-keymap-test-refresh-and-purge ()
   (hel-keymap-test--with-auto-mode
    (with-temp-buffer

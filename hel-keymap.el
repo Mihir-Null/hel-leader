@@ -672,6 +672,10 @@ other plain-key prefixes are not watched."
                       (push map seen)
                       (when-let* ((parent (keymap-parent map)))
                         (visit parent depth))
+                      ;; The parts of a composed keymap (`help-mode-map').
+                      (dolist (part (cdr map))
+                        (when (eq (car-safe part) 'keymap)
+                          (visit part depth)))
                       (map-keymap
                        (lambda (event def)
                          (unless (or (hel-keymap--skip-event-p event)
@@ -856,17 +860,42 @@ already have installed its own SPC map."
                      src)))
         (mirror spc skeleton)))))
 
+(defvar-local hel-keymap--buffer-tick -1
+  "Value of `hel-keymap--tick' when this buffer's keymaps were last synced.")
+
+(defun hel-keymap--uninstall-from (keymap state)
+  "Restore the `SPC' binding hel-keymap replaced in KEYMAP's STATE map."
+  (when-let* ((entry (cl-find-if (lambda (e) (and (eq (nth 0 e) keymap)
+                                                  (eq (nth 1 e) state)))
+                                 hel-keymap--installed)))
+    (let ((hel-keymap--inhibit-tracking t))
+      (hel-keymap-set keymap :state state "SPC" (nth 2 entry)))
+    (setq hel-keymap--installed (delq entry hel-keymap--installed))))
+
 (defun hel-keymap-sync ()
-  "Translate and install `SPC' maps for the keymaps active in this buffer."
+  "Translate and install `SPC' maps for the keymaps active in this buffer.
+A keymap that no longer has translatable bindings gets its previous
+`SPC' binding back."
   (when hel-keymap-mode
+    (setq hel-keymap--buffer-tick hel-keymap--tick)
     (hel-keymap--sync-skeletons)
     (dolist (cell (hel-keymap--active-keymaps))
       (dolist (state hel-keymap-states)
         (let* ((entry (hel-keymap--translation (car cell) (cdr cell) state))
                (spc (plist-get entry :spc)))
-          (when spc
+          (if (not spc)
+              (hel-keymap--uninstall-from (car cell) state)
             (hel-keymap--install-in (car cell) state spc)
             (hel-keymap--add-to-skeletons spc)))))))
+
+(defun hel-keymap--post-command ()
+  "Re-sync this buffer if any keymap changed since its last sync.
+Hel rebuilds a buffer's keymaps only when the set of active keymaps
+changes, so without this a rebound key would keep its old `SPC'
+binding until the next state or mode change."
+  (when (and (bound-and-true-p hel-local-mode)
+             (/= hel-keymap--buffer-tick hel-keymap--tick))
+    (hel-update-active-keymaps)))
 
 (defun hel-keymap--sync-a (&rest _)
   "Before advice for `hel-update-active-keymaps'."
@@ -943,6 +972,7 @@ other key to hel-leader."
   (advice-add 'define-key :after #'hel-keymap--note-change)
   (advice-add 'set-keymap-parent :after #'hel-keymap--note-change)
   (advice-add 'hel-update-active-keymaps :before #'hel-keymap--sync-a)
+  (add-hook 'post-command-hook #'hel-keymap--post-command 90)
   (hel-keymap--install-skeletons)
   (with-eval-after-load 'which-key
     (when hel-keymap-mode
@@ -953,6 +983,7 @@ other key to hel-leader."
   (advice-remove 'define-key #'hel-keymap--note-change)
   (advice-remove 'set-keymap-parent #'hel-keymap--note-change)
   (advice-remove 'hel-update-active-keymaps #'hel-keymap--sync-a)
+  (remove-hook 'post-command-hook #'hel-keymap--post-command)
   (let ((hel-keymap--inhibit-tracking t))
     (pcase-dolist (`(,keymap ,state ,previous) hel-keymap--installed)
       (hel-keymap-set keymap :state state "SPC" previous))
