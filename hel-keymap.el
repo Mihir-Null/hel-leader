@@ -636,13 +636,18 @@ list (including unreachable and conflicting bindings) as data."
 Requires the `hel-leader' package."
   :type 'boolean)
 
-(defcustom hel-keymap-warm-up 'core
+(defcustom hel-keymap-warm-up 'all
   "Which keymaps `hel-keymap-mode' translates when it is turned on.
-`core' translates the global map and Hel's state maps for every state
-in `hel-keymap-states'.  nil translates nothing up front.  Keymaps not
-translated then are translated lazily, the first time they are active
-in a Hel buffer."
-  :type '(choice (const :tag "Global map and Hel state maps" core)
+`all' (the default) translates every keymap loaded at that moment that
+can be active in a buffer: the global map, Hel's state maps, every
+minor mode map in `minor-mode-map-alist' and every keymap variable
+named after a mode function (`org-mode-map' for `org-mode').
+`core' translates only the global map and Hel's state maps.  nil
+translates nothing up front.  Keymaps not translated then (packages
+loaded later, text-property keymaps) are translated lazily, the first
+time they are active in a Hel buffer."
+  :type '(choice (const :tag "Every loaded mode keymap" all)
+                 (const :tag "Global map and Hel state maps" core)
                  (const :tag "Nothing" nil)))
 
 (defvar hel-keymap-warm-up-stats nil
@@ -1013,6 +1018,25 @@ Hel's state maps are not listed: their skeletons are built when the
 mode is enabled (`hel-keymap--install-skeletons')."
   (when hel-keymap-warm-up
     (let ((result (list (cons global-map 'global-map))))
+      (when (eq hel-keymap-warm-up 'all)
+        (cl-flet ((add (map name)
+                    (when (and (keymapp map) (not (symbolp map))
+                               (not (hel-keymap--hel-own-map-p map))
+                               (not (assq map result)))
+                      (push (cons map name) result))))
+          (dolist (alist (list minor-mode-overriding-map-alist
+                               minor-mode-map-alist))
+            (pcase-dolist (`(,mode . ,map) alist)
+              (add (if (symbolp map) (indirect-function map) map)
+                   (intern (format "%s-map" mode)))))
+          (mapatoms
+           (lambda (sym)
+             (let ((name (symbol-name sym)))
+               (when (and (boundp sym)
+                          (string-suffix-p "-mode-map" name)
+                          (fboundp (intern (substring name 0 -4))))
+                 (add (symbol-value sym) sym))))))
+        (setq result (nreverse result)))
       (if (listp hel-keymap-source-keymaps)
           (cl-remove-if-not
            (lambda (cell)

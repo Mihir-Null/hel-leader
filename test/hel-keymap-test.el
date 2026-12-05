@@ -527,15 +527,17 @@ precedence over the major mode map is the native one."
      (should (eq (key-binding (key-parse "SPC x x f")) #'find-file)))))
 
 (ert-deftest hel-keymap-test-auto-is-lazy ()
-  "Nothing is translated until a keymap is active in a Hel buffer."
-  (hel-keymap-test--with-auto-mode
+  "Without warm-up, a keymap is not translated until it is active in a
+Hel buffer."
+  (let ((hel-keymap-warm-up nil))
+   (hel-keymap-test--with-auto-mode
    (should-not (hel-keymap--cached hel-keymap-test-minor-map 'normal))
    (with-temp-buffer
      (hel-keymap-test-log-mode)
      (hel-keymap-test-minor 1)
      (hel-local-mode 1)
      (hel-update-active-keymaps)
-     (should (hel-keymap--cached hel-keymap-test-minor-map 'normal)))))
+     (should (hel-keymap--cached hel-keymap-test-minor-map 'normal))))))
 
 (ert-deftest hel-keymap-test-cache-hit ()
   "An unchanged keymap is not translated again."
