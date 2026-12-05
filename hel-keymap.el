@@ -636,6 +636,18 @@ list (including unreachable and conflicting bindings) as data."
 Requires the `hel-leader' package."
   :type 'boolean)
 
+(defcustom hel-keymap-warm-up 'core
+  "Which keymaps `hel-keymap-mode' translates when it is turned on.
+`core' translates the global map and Hel's state maps for every state
+in `hel-keymap-states'.  nil translates nothing up front.  Keymaps not
+translated then are translated lazily, the first time they are active
+in a Hel buffer."
+  :type '(choice (const :tag "Global map and Hel state maps" core)
+                 (const :tag "Nothing" nil)))
+
+(defvar hel-keymap-warm-up-stats nil
+  "Plist (:keymaps N :seconds S) for the last `hel-keymap-warm-up'.")
+
 (defvar hel-keymap-mode)
 
 (defconst hel-keymap--skeleton-prefix-name "hel-keymap-fallback"
@@ -995,6 +1007,40 @@ other key to hel-leader."
         (when (bound-and-true-p hel-local-mode)
           (hel-update-active-keymaps))))))
 
+(defun hel-keymap--warm-up-keymaps ()
+  "Return (KEYMAP . NAME) for the keymaps `hel-keymap-warm-up' covers.
+Hel's state maps are not listed: their skeletons are built when the
+mode is enabled (`hel-keymap--install-skeletons')."
+  (when hel-keymap-warm-up
+    (let ((result (list (cons global-map 'global-map))))
+      (if (listp hel-keymap-source-keymaps)
+          (cl-remove-if-not
+           (lambda (cell)
+             (cl-some (lambda (sym) (and (boundp sym)
+                                         (eq (symbol-value sym) (car cell))))
+                      hel-keymap-source-keymaps))
+           result)
+        result))))
+
+(defun hel-keymap-warm-up ()
+  "Translate the keymaps `hel-keymap-warm-up' names into the cache.
+Runs when `hel-keymap-mode' is turned on.  Translations are only cached
+here; a keymap's `SPC' map is installed when it is active in a buffer.
+A keymap that fails to translate is reported and skipped."
+  (interactive)
+  (let ((start (float-time))
+        (count 0))
+    (pcase-dolist (`(,keymap . ,name) (hel-keymap--warm-up-keymaps))
+      (cl-incf count)
+      (dolist (state hel-keymap-states)
+        (with-demoted-errors "hel-keymap warm-up: %S"
+          (hel-keymap--translation keymap name state))))
+    (setq hel-keymap-warm-up-stats
+          (list :keymaps count :seconds (- (float-time) start)))
+    (when (called-interactively-p 'interactive)
+      (message "hel-keymap: translated %d keymaps in %.0f ms"
+               count (* 1000 (plist-get hel-keymap-warm-up-stats :seconds))))))
+
 (defun hel-keymap--enable ()
   (require 'hel)
   (setq hel-keymap--skipped nil)
@@ -1005,6 +1051,7 @@ other key to hel-leader."
   (advice-add 'hel-update-active-keymaps :before #'hel-keymap--sync-a)
   (add-hook 'post-command-hook #'hel-keymap--post-command 90)
   (hel-keymap--install-skeletons)
+  (hel-keymap-warm-up)
   (with-eval-after-load 'which-key
     (when hel-keymap-mode
       (add-to-list 'which-key-replacement-alist hel-keymap--which-key-hide)))
@@ -1034,13 +1081,12 @@ other key to hel-leader."
 When enabled, keymaps active in a buffer get a generated `SPC' prefix
 map in their Hel nested state keymaps for `hel-keymap-states', so
 `describe-key', `where-is', which-key and Helpful see the translated
-bindings.  Translation happens lazily, the first time a keymap is active
-in a Hel buffer, and is cached until the keymap changes.  With
-`hel-keymap-fallback', sequences no generated map covers are handed to
-hel-leader.  Disabling restores the previous `SPC' bindings.
-
-Enabling the mode during init is cheap: nothing is translated until a
-buffer needs it."
+bindings.  Enabling the mode translates the keymaps named by
+`hel-keymap-warm-up' at once; any other keymap is translated the first
+time it is active in a Hel buffer.  Translations are cached until the
+keymap changes.  With `hel-keymap-fallback', sequences no generated map
+covers are handed to hel-leader.  Disabling restores the previous `SPC'
+bindings."
   :global t
   :group 'hel-keymap
   (hel-keymap--disable)
