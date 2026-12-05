@@ -374,6 +374,76 @@ With hel-leader it re-runs `hel-leader' itself instead."
        (hel-keymap-mode -1)
        (hel-mode -1))))
 
+;;; Agreement with hel-leader inside Hel states
+
+(defun hel-keymap-test--generated-bindings ()
+  "Every (LEADER . COMMAND) the active `SPC' maps bind in this buffer.
+Keys reached only through the fallback are left out."
+  (let (result)
+    (cl-labels ((walk (prefix depth)
+                  (let ((map (key-binding prefix t)) events)
+                    (when (keymapp map)
+                      (map-keymap (lambda (ev _) (unless (or (eq ev t) (consp ev))
+                                                   (cl-pushnew ev events)))
+                                  map)
+                      (dolist (ev events)
+                        (let* ((keys (vconcat prefix (vector ev)))
+                               (b (key-binding keys t)))
+                          (cond ((keymapp b) (when (< depth 6) (walk keys (1+ depth))))
+                                ((and b (not (eq b 'hel-keymap-fallback)))
+                                 (push (cons (key-description keys) b) result)))))))))
+      (walk [?\s] 0))
+    result))
+
+(defun hel-keymap-test--disagreements ()
+  "Generated bindings in this buffer where hel-leader finds another command."
+  (let (bad)
+    (pcase-dolist (`(,leader . ,cmd) (hel-keymap-test--generated-bindings))
+      (let ((found (let ((inhibit-message t))
+                     (hel-keymap-test--run-hel-leader leader))))
+        (unless (eq found cmd)
+          (push (list leader cmd found) bad))))
+    bad))
+
+(ert-deftest hel-keymap-test-matches-hel-leader-in-states ()
+  "In Hel normal and emacs state, every generated binding runs what
+hel-leader runs.  hel-leader sees Hel's own keymaps, so `SPC m s' is
+normal state's `M-s', not the native `M-s' search prefix."
+  (hel-keymap-test--with-auto-mode
+   (with-temp-buffer
+     (emacs-lisp-mode)
+     (hel-local-mode 1)
+     (dolist (state '(normal emacs))
+       (hel-switch-state state)
+       (hel-update-active-keymaps)
+       (should (> (length (hel-keymap-test--generated-bindings)) 300))
+       (should (null (hel-keymap-test--disagreements))))
+     (hel-switch-state 'normal)
+     (hel-update-active-keymaps)
+     (let ((m-s (keymap-lookup hel-normal-state-map "M-s")))
+       (when (and m-s (not (keymapp m-s)))
+         (should (eq (key-binding (key-parse "SPC m s") t) m-s)))))))
+
+(ert-deftest hel-keymap-test-nested-state-binding ()
+  "A mode's own Hel state binding wins over its native one under SPC."
+  (hel-keymap-test--with-auto-mode
+   (unwind-protect
+       (progn
+         (keymap-set hel-keymap-test-log-mode-map "M-q" #'hel-keymap-test-cmd)
+         (hel-keymap-set hel-keymap-test-log-mode-map :state 'normal
+                         "M-q" #'hel-keymap-test-cmd2)
+         (with-temp-buffer
+           (hel-keymap-test-log-mode)
+           (hel-local-mode 1)
+           (hel-switch-state 'normal)
+           (hel-update-active-keymaps)
+           (should (eq (key-binding (key-parse "SPC m q") t) #'hel-keymap-test-cmd2))
+           (hel-switch-state 'emacs)
+           (hel-update-active-keymaps)
+           (should (eq (key-binding (key-parse "SPC m q") t) #'hel-keymap-test-cmd))))
+     (hel-keymap-set hel-keymap-test-log-mode-map :state 'normal "M-q" nil)
+     (keymap-unset hel-keymap-test-log-mode-map "M-q" t))))
+
 (ert-deftest hel-keymap-test-auto-detects-minor-modes ()
   "In `auto' mode, enabled minor mode maps are translated, and their
 precedence over the major mode map is the native one."
@@ -392,13 +462,13 @@ precedence over the major mode map is the native one."
 (ert-deftest hel-keymap-test-auto-is-lazy ()
   "Nothing is translated until a keymap is active in a Hel buffer."
   (hel-keymap-test--with-auto-mode
-   (should-not (gethash hel-keymap-test-minor-map hel-keymap--cache))
+   (should-not (hel-keymap--cached hel-keymap-test-minor-map 'normal))
    (with-temp-buffer
      (hel-keymap-test-log-mode)
      (hel-keymap-test-minor 1)
      (hel-local-mode 1)
      (hel-update-active-keymaps)
-     (should (gethash hel-keymap-test-minor-map hel-keymap--cache)))))
+     (should (hel-keymap--cached hel-keymap-test-minor-map 'normal)))))
 
 (ert-deftest hel-keymap-test-cache-hit ()
   "An unchanged keymap is not translated again."
@@ -407,10 +477,10 @@ precedence over the major mode map is the native one."
      (hel-keymap-test-log-mode)
      (hel-local-mode 1)
      (hel-update-active-keymaps)
-     (let ((entry (gethash hel-keymap-test-log-mode-map hel-keymap--cache)))
+     (let ((entry (hel-keymap--cached hel-keymap-test-log-mode-map 'normal)))
        (should entry)
        (hel-update-active-keymaps)
-       (should (eq entry (gethash hel-keymap-test-log-mode-map hel-keymap--cache)))))))
+       (should (eq entry (hel-keymap--cached hel-keymap-test-log-mode-map 'normal)))))))
 
 (ert-deftest hel-keymap-test-staleness ()
   "Changing a keymap regenerates its translation on next use, and only its."
@@ -420,12 +490,12 @@ precedence over the major mode map is the native one."
          (hel-keymap-test-log-mode)
          (hel-local-mode 1)
          (hel-update-active-keymaps)
-         (let ((global-entry (gethash global-map hel-keymap--cache)))
+         (let ((global-entry (hel-keymap--cached global-map 'normal)))
            (keymap-set hel-keymap-test-log-mode-map "C-c C-n" #'ignore)
            (hel-update-active-keymaps)
            (should (eq (key-binding (key-parse "SPC c n")) #'ignore))
            ;; global-map was not touched, so its translation is reused.
-           (should (eq global-entry (gethash global-map hel-keymap--cache))))
+           (should (eq global-entry (hel-keymap--cached global-map 'normal))))
          ;; Changes inside a prefix submap count too.
          (keymap-set ctl-x-4-map "C-z" #'ignore)
          (hel-update-active-keymaps)
@@ -442,7 +512,7 @@ precedence over the major mode map is the native one."
      (let ((inhibit-message t))
        (hel-keymap-refresh))
      ;; Refresh regenerates in Hel buffers right away.
-     (should (gethash global-map hel-keymap--cache))
+     (should (hel-keymap--cached global-map 'normal))
      (let ((inhibit-message t))
        (hel-keymap-purge))
      (should hel-keymap-mode)
