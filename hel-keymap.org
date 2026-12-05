@@ -12,10 +12,25 @@ changes nothing until =hel-keymap-mode= is enabled.
 
 #+begin_src emacs-lisp
 (require 'hel-keymap)
-;; Enable once init is done.  Enabling is cheap: nothing is translated
-;; until a buffer needs it.
+;; Enable once init is done, so the warm-up sees every loaded keymap.
 (add-hook 'emacs-startup-hook #'hel-keymap-mode)
 #+end_src
+
+What happens when:
+
+- *At startup* (when the mode is turned on): the skeleton =SPC= maps for Hel's
+  state maps are built, and ~hel-keymap-warm-up~ translates every keymap
+  loaded at that moment that can be active in a buffer, into the cache: the
+  global map, every minor mode map in ~minor-mode-map-alist~ and every keymap
+  variable named after a mode function (=org-mode-map= for ~org-mode~).  Open
+  Hel buffers are then synced from that cache.  Set ~hel-keymap-warm-up~ to
+  =core= to translate only the global map and Hel's state maps, or to nil to
+  translate nothing up front.
+- *Later*: keymaps of packages loaded after startup, and overlay or
+  text-property keymaps, are translated the first time they are active in a
+  Hel buffer.  A keymap that changes is translated again on its next use.  A
+  translated =SPC= map is installed in a keymap's Hel nested map when a buffer
+  uses that keymap.
 
 How it works:
 
@@ -82,6 +97,7 @@ are never modified, and insert state is untouched.
 | ~hel-keymap-report~ (command)         | Read-only table of all records for a keymap                         |
 | ~hel-keymap-refresh~ (command)        | Regenerate all cached translations                                  |
 | ~hel-keymap-purge~ (command)          | Remove all generated maps and clear the cache                       |
+| ~hel-keymap-warm-up~ (command)        | Translate the keymaps ~hel-keymap-warm-up~ names into the cache; time in ~hel-keymap-warm-up-stats~ |
 
 Both translation directions take an optional predicate that says whether a
 native prefix has =M-= bindings, because that decides whether =m= and =g= act
@@ -170,7 +186,10 @@ Collection bindings.
 
 | Operation                                      | Time         |
 |------------------------------------------------+--------------|
-| First sync in an Org buffer (global + Org)     | ~200 ms      |
+| Enable with ~hel-keymap-warm-up~ =all= (80 keymaps, Org loaded; byte-compiled) | ~245 ms (warm-up ~195 ms) |
+| Enable with =core= / nil (byte-compiled)       | ~150 ms / ~130 ms |
+| First sync in an Org buffer after =all= warm-up | ~2 ms       |
+| First sync in an Org buffer, no warm-up (global + Org) | ~200 ms |
 | Later syncs, nothing changed                   | ~0.3 ms (Hel alone: ~0.03 ms) |
 | Resync after a change to =org-mode-map=        | ~30 ms       |
 | ~define-key~ overhead from the advice          | ~7 µs a call |

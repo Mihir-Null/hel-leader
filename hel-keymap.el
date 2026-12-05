@@ -33,10 +33,12 @@
 ;; 4. Build a native sparse keymap from the reachable records
 ;;    (`hel-keymap-build') or write it as readable Elisp
 ;;    (`hel-keymap-write-file').
-;; 5. `hel-keymap-mode' translates keymaps lazily: just before Hel rebuilds
-;;    a buffer's active keymaps, every keymap active there (overlay or
-;;    text-property keymap at point, enabled minor modes, major mode,
-;;    global) gets a generated `SPC' map per Hel state in its Hel nested
+;; 5. When `hel-keymap-mode' is turned on, it translates every keymap
+;;    loaded by then that can be active in a buffer into a cache
+;;    (`hel-keymap-warm-up').  Keymaps loaded later are translated lazily.
+;;    Just before Hel rebuilds a buffer's active keymaps, every keymap
+;;    active there (overlay or text-property keymap at point, enabled
+;;    minor modes, major mode, global) gets a generated `SPC' map per Hel state in its Hel nested
 ;;    state keymaps, the same mechanism Hel Collection uses.  Each keymap is
 ;;    translated as hel-leader sees it in that state, with Hel's own state
 ;;    keymaps first.  Native keymap precedence and major-mode context are
@@ -48,7 +50,7 @@
 ;; 6. `SPC' sequences that no generated map covers fall back to hel-leader's
 ;;    runtime translation (`hel-keymap-fallback').
 ;;
-;; Enable it once, for example at the end of init:
+;; Enable it once init is done, so the warm-up sees every loaded keymap:
 ;;
 ;;   (add-hook 'emacs-startup-hook #'hel-keymap-mode)
 ;;
@@ -1127,7 +1129,8 @@ bindings."
 
 (defun hel-keymap-purge ()
   "Remove all generated maps and clear the cache.
-If `hel-keymap-mode' is on, maps are regenerated lazily afterwards."
+If `hel-keymap-mode' is on, the warm-up runs again and the rest
+is regenerated lazily."
   (interactive)
   (let ((on hel-keymap-mode))
     (hel-keymap--disable)

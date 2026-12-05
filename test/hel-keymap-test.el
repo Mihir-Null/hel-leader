@@ -539,6 +539,64 @@ Hel buffer."
      (hel-update-active-keymaps)
      (should (hel-keymap--cached hel-keymap-test-minor-map 'normal))))))
 
+;;; Warm-up at enable
+
+(ert-deftest hel-keymap-test-warm-up-all ()
+  "With `all', loaded mode keymaps are translated when the mode is
+enabled, before any buffer uses them."
+  (let ((hel-keymap-warm-up 'all))
+    (hel-keymap-test--with-auto-mode
+     (dolist (state hel-keymap-states)
+       (should (hel-keymap--cached global-map state))
+       (should (hel-keymap--cached hel-keymap-test-minor-map state))
+       (should (hel-keymap--cached hel-keymap-test-log-mode-map state)))
+     (should (>= (plist-get hel-keymap-warm-up-stats :keymaps) 3))
+     ;; A warmed translation is reused, not rebuilt, by the first sync.
+     (let ((entry (hel-keymap--cached hel-keymap-test-log-mode-map 'normal)))
+       (with-temp-buffer
+         (hel-keymap-test-log-mode)
+         (hel-local-mode 1)
+         (hel-switch-state 'normal)
+         (hel-update-active-keymaps)
+         (should (eq (hel-keymap--cached hel-keymap-test-log-mode-map 'normal)
+                     entry))
+         (should (eq (key-binding (key-parse "SPC c p"))
+                     #'hel-keymap-test-log-cmd)))))))
+
+(ert-deftest hel-keymap-test-warm-up-core ()
+  "With `core', only the global map is translated up front."
+  (let ((hel-keymap-warm-up 'core))
+    (hel-keymap-test--with-auto-mode
+     (should (hel-keymap--cached global-map 'normal))
+     (should-not (hel-keymap--cached hel-keymap-test-minor-map 'normal))
+     (should (equal (plist-get hel-keymap-warm-up-stats :keymaps) 1)))))
+
+(ert-deftest hel-keymap-test-warm-up-later-keymap-is-lazy ()
+  "A mode defined after the mode was enabled is translated lazily."
+  (let ((hel-keymap-warm-up 'all))
+    (hel-keymap-test--with-auto-mode
+     (defvar-keymap hel-keymap-test-late-mode-map "C-c C-l" #'ignore)
+     (define-derived-mode hel-keymap-test-late-mode fundamental-mode "Late")
+     (should-not (hel-keymap--cached hel-keymap-test-late-mode-map 'normal))
+     (with-temp-buffer
+       (hel-keymap-test-late-mode)
+       (hel-local-mode 1)
+       (hel-update-active-keymaps)
+       (should (hel-keymap--cached hel-keymap-test-late-mode-map 'normal))))))
+
+(ert-deftest hel-keymap-test-warm-up-respects-source-list ()
+  "With a source list, warm-up translates only the listed keymaps."
+  (let ((hel-keymap-warm-up 'all)
+        (hel-keymap-source-keymaps '(hel-keymap-test-log-mode-map)))
+    (unwind-protect
+        (progn (hel-mode 1)
+               (hel-keymap-mode 1)
+               (should (hel-keymap--cached hel-keymap-test-log-mode-map 'normal))
+               (should-not (hel-keymap--cached global-map 'normal))
+               (should-not (hel-keymap--cached hel-keymap-test-minor-map 'normal)))
+      (hel-keymap-mode -1)
+      (hel-mode -1))))
+
 (ert-deftest hel-keymap-test-cache-hit ()
   "An unchanged keymap is not translated again."
   (hel-keymap-test--with-auto-mode
