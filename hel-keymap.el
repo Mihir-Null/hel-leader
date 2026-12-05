@@ -33,18 +33,24 @@
 ;; 4. Build a native sparse keymap from the reachable records
 ;;    (`hel-keymap-build') or write it as readable Elisp
 ;;    (`hel-keymap-write-file').
-;; 5. `hel-keymap-mode' translates keymaps lazily: just before Hel rebuilds
-;;    a buffer's active keymaps, every keymap active there (global, major
-;;    mode, enabled minor modes) gets a generated `SPC' map in its Hel nested
-;;    state keymaps, the same mechanism Hel Collection uses.  Native keymap
-;;    precedence and major-mode context are preserved.  Translations are
-;;    cached per keymap and regenerated when `define-key' changes the keymap,
-;;    one of its prefix submaps or a parent.  Original bindings are never
+;; 5. When `hel-keymap-mode' is turned on, it translates every keymap
+;;    loaded by then that can be active in a buffer into a cache
+;;    (`hel-keymap-warm-up').  Keymaps loaded later are translated lazily.
+;;    Just before Hel rebuilds a buffer's active keymaps, every keymap
+;;    active there (overlay or text-property keymap at point, enabled
+;;    minor modes, major mode, global) gets a generated `SPC' map per Hel state in its Hel nested
+;;    state keymaps, the same mechanism Hel Collection uses.  Each keymap is
+;;    translated as hel-leader sees it in that state, with Hel's own state
+;;    keymaps first.  Native keymap precedence and major-mode context are
+;;    preserved.  Translations are cached per keymap and state and
+;;    regenerated when `define-key' changes the keymap, one of its prefix
+;;    submaps, a parent or a Hel state map; a buffer is re-synced after any
+;;    command that changed a keymap.  Original bindings are never
 ;;    modified, and disabling the mode restores the previous `SPC' bindings.
 ;; 6. `SPC' sequences that no generated map covers fall back to hel-leader's
 ;;    runtime translation (`hel-keymap-fallback').
 ;;
-;; Enable it once, for example at the end of init:
+;; Enable it once init is done, so the warm-up sees every loaded keymap:
 ;;
 ;;   (add-hook 'emacs-startup-hook #'hel-keymap-mode)
 ;;
@@ -513,6 +519,19 @@ in a prefix keymap."
 
 (declare-function which-key--maybe-replace "which-key" (key-binding))
 
+(defun hel-keymap--esc-form (keys)
+  "Return the key vector KEYS with every meta event written as ESC KEY.
+Keymaps store `M-g' under `ESC g', so that is where its name is."
+  (vconcat
+   (mapcan (lambda (ev)
+             (let ((mods (event-modifiers ev)))
+               (if (memq 'meta mods)
+                   (list ?\e (event-convert-list
+                               (append (remq 'meta mods)
+                                       (list (event-basic-type ev)))))
+                 (list ev))))
+           keys)))
+
 (defun hel-keymap--native-prefix-name (native &optional source)
   "Return a group name for the native prefix NATIVE (\"C-c b\"), or nil.
 Which-key's key-based replacement for NATIVE wins (what which-key shows
@@ -523,10 +542,10 @@ with in SOURCE (default `global-map'), as in
     (or (and (fboundp 'which-key--maybe-replace)
              (let ((name (cdr (which-key--maybe-replace (cons native "prefix")))))
                (and (stringp name) (not (equal name "prefix")) name)))
-        (let* ((keys (key-parse native))
+        (let* ((keys (hel-keymap--esc-form (key-parse native)))
                (parent (if (> (length keys) 1)
-                           (keymap-lookup (or source global-map)
-                                          (key-description (seq-take keys (1- (length keys)))))
+                           (lookup-key (or source global-map)
+                                       (seq-take keys (1- (length keys))))
                          (or source global-map)))
                (event (aref keys (1- (length keys))))
                name)
@@ -619,11 +638,32 @@ list (including unreachable and conflicting bindings) as data."
 Requires the `hel-leader' package."
   :type 'boolean)
 
+(defcustom hel-keymap-warm-up 'all
+  "Which keymaps `hel-keymap-mode' translates when it is turned on.
+`all' (the default) translates every keymap loaded at that moment that
+can be active in a buffer: the global map, Hel's state maps, every
+minor mode map in `minor-mode-map-alist' and every keymap variable
+named after a mode function (`org-mode-map' for `org-mode').
+`core' translates only the global map and Hel's state maps.  nil
+translates nothing up front.  Keymaps not translated then (packages
+loaded later, text-property keymaps) are translated lazily, the first
+time they are active in a Hel buffer."
+  :type '(choice (const :tag "Every loaded mode keymap" all)
+                 (const :tag "Global map and Hel state maps" core)
+                 (const :tag "Nothing" nil)))
+
+(defvar hel-keymap-warm-up-stats nil
+  "Plist (:keymaps N :seconds S) for the last `hel-keymap-warm-up'.")
+
 (defvar hel-keymap-mode)
 
+(defconst hel-keymap--skeleton-prefix-name "hel-keymap-fallback"
+  "Name of skeleton prefixes that only lead to the fallback.")
+
 (defconst hel-keymap--which-key-hide
-  '((nil . "\\`hel-keymap-fallback\\'") . ignore)
-  "`which-key-replacement-alist' entry hiding fallback default bindings.")
+  '((nil . "\\`\\(?:group:\\)?hel-keymap-fallback\\'") . ignore)
+  "`which-key-replacement-alist' entry hiding fallback default bindings
+and skeleton prefixes that only lead to the fallback.")
 
 (defvar which-key-replacement-alist)
 
@@ -643,7 +683,9 @@ Requires the `hel-leader' package."
   "List of (KEYMAP STATE PREVIOUS-SPC-BINDING) for nested maps we changed.")
 
 (defvar hel-keymap--skeletons nil
-  "List of (STATE PREVIOUS-SPC-BINDING SKELETON) for fallback skeletons.")
+  "List of (STATE PREVIOUS-SPC-BINDING SKELETON ENTRY) for skeletons.
+SKELETON is the `SPC' map in Hel's main STATE map; ENTRY tells when it
+must be rebuilt (see `hel-keymap--fresh-p').")
 
 (defvar hel-keymap--skipped nil
   "Keymap symbols in `hel-keymap-source-keymaps' that were unbound when
@@ -658,7 +700,10 @@ they were last looked for.")
                hel-keymap--dirty))))
 
 (defun hel-keymap--watched-maps (keymap)
-  "Return KEYMAP, its parents and all prefix submaps reachable from them."
+  "Return KEYMAP, its parents and all prefix submaps reachable from them.
+At the top level only prefixes hel-leader can reach (`C-c', `C-x', `ESC'
+and meta keys) are followed, so a Hel state map's own `SPC' map and
+other plain-key prefixes are not watched."
   (let (seen)
     (cl-labels ((visit (map depth)
                   (let ((map (if (symbolp map) (indirect-function map) map)))
@@ -667,9 +712,15 @@ they were last looked for.")
                       (push map seen)
                       (when-let* ((parent (keymap-parent map)))
                         (visit parent depth))
+                      ;; The parts of a composed keymap (`help-mode-map').
+                      (dolist (part (cdr map))
+                        (when (eq (car-safe part) 'keymap)
+                          (visit part depth)))
                       (map-keymap
                        (lambda (event def)
-                         (unless (hel-keymap--skip-event-p event)
+                         (unless (or (hel-keymap--skip-event-p event)
+                                     (and (= depth 0)
+                                          (not (hel-keymap--root-event-p event))))
                            (let ((def (hel-keymap--definition def)))
                              (when (keymapp def)
                                (visit def (1+ depth))))))
@@ -684,21 +735,79 @@ they were last looked for.")
         (cl-notany (lambda (map) (> (gethash map hel-keymap--dirty -1) tick))
                (plist-get entry :watch)))))
 
-(defun hel-keymap--translation (keymap name)
-  "Return the cache entry for KEYMAP (named NAME), regenerating if stale."
-  (let ((entry (gethash keymap hel-keymap--cache)))
+(defun hel-keymap--cached (keymap state)
+  "Return the cache entry of KEYMAP for Hel STATE, fresh or not."
+  (alist-get state (gethash keymap hel-keymap--cache)))
+
+(defun hel-keymap--state-map (state)
+  "Hel's main keymap for STATE."
+  (hel-state-property state :keymap))
+
+(defun hel-keymap--bound-p (map key)
+  "Non-nil if KEY (a vector) is bound in MAP, or one of its prefixes is
+bound there to a command (which then runs before the rest of KEY)."
+  (and map
+       (cl-loop for i from 1 to (length key)
+                for b = (hel-keymap--definition (lookup-key map (seq-take key i)))
+                thereis (and b (not (numberp b)) (not (eq b 'undefined))
+                             (or (= i (length key)) (not (keymapp b))))
+                while (keymapp b))))
+
+(defun hel-keymap--state-records (keymap name state)
+  "Translation records for KEYMAP (named NAME) as hel-leader sees it in STATE.
+hel-leader looks native keys up in all active keymaps, where Hel's
+keymaps come first: KEYMAP's own nested STATE map, then Hel's main STATE
+map, then KEYMAP itself.  So the records are made from those three
+keymaps composed in that order.  Bindings that come from the main STATE
+map are dropped: they belong to the main map's own translation (see
+`hel-keymap--skeleton-records'), not to every keymap's."
+  (let* ((nested (hel-get-nested-hel-keymap keymap state))
+         (main (hel-keymap--state-map state))
+         (composed (make-composed-keymap (delq nil (list nested main keymap))))
+         (records (hel-keymap-records name composed)))
+    (cl-remove-if (lambda (r)
+                    (let ((key (key-parse (plist-get r :native))))
+                      (and (not (hel-keymap--bound-p nested key))
+                           (hel-keymap--bound-p main key)
+                           (eq (plist-get r :command)
+                               (hel-keymap--definition (lookup-key main key))))))
+                  records)))
+
+(defun hel-keymap--skeleton-records (state)
+  "Translation records for the native keys bound in Hel's main STATE map.
+`M-s' in normal state, for example, is `hel-split-region-on-newline', so
+`SPC m s' runs it, as with hel-leader."
+  (let ((main (hel-keymap--state-map state)))
+    (cl-remove-if-not
+     (lambda (r) (hel-keymap--bound-p main (key-parse (plist-get r :native))))
+     (hel-keymap-records (hel-state-property state :variable)
+                         (make-composed-keymap (list main global-map))))))
+
+(defun hel-keymap--translation (keymap name state)
+  "Return the cache entry for KEYMAP (named NAME) in Hel STATE.
+The entry is regenerated if KEYMAP, its nested STATE map or Hel's main
+STATE map changed since it was made."
+  (let ((entry (hel-keymap--cached keymap state)))
     (if (and entry (hel-keymap--fresh-p entry))
         entry
       (let* ((hel-keymap--inhibit-tracking t)
              (tick hel-keymap--tick)
-             (records (hel-keymap-records name keymap))
+             (nested (hel-get-nested-hel-keymap keymap state))
+             (main (hel-keymap--state-map state))
+             (records (hel-keymap--state-records keymap name state))
              (spc (and (cl-some #'hel-keymap--usable-p records)
                        (hel-keymap-build
-                        records (hel-keymap-meta-available-in keymap global-map)
+                        records
+                        (hel-keymap-meta-available-in
+                         (make-composed-keymap (delq nil (list nested main keymap)))
+                         global-map)
                         keymap)))
              (entry (list :tick tick :spc spc :records records :name name
-                          :watch (hel-keymap--watched-maps keymap))))
-        (puthash keymap entry hel-keymap--cache)
+                          :watch (delete-dups
+                                  (append (hel-keymap--watched-maps keymap)
+                                          (and nested (hel-keymap--watched-maps nested))
+                                          (hel-keymap--watched-maps main))))))
+        (setf (alist-get state (gethash keymap hel-keymap--cache)) entry)
         entry))))
 
 (defun hel-keymap--hel-own-map-p (keymap)
@@ -707,8 +816,11 @@ they were last looked for.")
 
 (defun hel-keymap--active-keymaps ()
   "Return (KEYMAP . NAME) for keymaps active in the current buffer.
-Covers the global map, the local (major mode) map and enabled minor mode
-maps.  Text-property and overlay keymaps are not covered.  When
+Covers the `keymap' text or overlay property at point, enabled minor mode
+maps, the local map (the `local-map' property at point when there is
+one, else the major mode map) and the global map.  Hel puts their nested
+maps in that same order, so a generated `SPC' map has the precedence of
+the keymap it comes from.  When
 `hel-keymap-source-keymaps' is a list, only those keymaps are returned."
   (let ((result nil))
     (cl-flet ((add (map name)
@@ -717,15 +829,18 @@ maps.  Text-property and overlay keymaps are not covered.  When
                              (not (hel-keymap--hel-own-map-p map))
                              (not (assq map result)))
                     (push (cons map name) result)))))
+      (add (get-char-property (point) 'keymap) 'keymap-property)
       (dolist (alist (list minor-mode-overriding-map-alist minor-mode-map-alist))
         (pcase-dolist (`(,mode . ,map) alist)
           (when (and (boundp mode) (symbol-value mode))
             (add map (intern (format "%s-map" mode))))))
-      (add (current-local-map)
-           (let ((sym (intern (format "%s-map" major-mode))))
-             (if (and (boundp sym) (eq (symbol-value sym) (current-local-map)))
-                 sym
-               'local-map)))
+      (if-let* ((prop (get-char-property (point) 'local-map)))
+          (add prop 'local-map-property)
+        (add (current-local-map)
+             (let ((sym (intern (format "%s-map" major-mode))))
+               (if (and (boundp sym) (eq (symbol-value sym) (current-local-map)))
+                   sym
+                 'local-map))))
       (add (current-global-map) 'global-map))
     (setq result (nreverse result))
     (if (listp hel-keymap-source-keymaps)
@@ -749,26 +864,26 @@ already have installed its own SPC map."
                (keymap-lookup map key))
       (set-keymap-parent map parent))))
 
-(defun hel-keymap--install-in (keymap spc)
-  "Put SPC under `SPC' in KEYMAP's nested maps for `hel-keymap-states'."
-  (let ((hel-keymap--inhibit-tracking t))
-    (dolist (state hel-keymap-states)
-      (let* ((nested (hel-get-nested-hel-keymap keymap state t))
-             (current (and nested (lookup-key nested " "))))
-        (unless (eq current spc)
-          (unless (cl-find-if (lambda (e) (and (eq (nth 0 e) keymap)
-                                               (eq (nth 1 e) state)))
-                              hel-keymap--installed)
-            (push (list keymap state (and nested (hel-keymap--own-binding nested "SPC")))
-                  hel-keymap--installed))
-          (hel-keymap-set keymap :state state "SPC" (cons "C-c" spc)))))))
+(defun hel-keymap--install-in (keymap state spc)
+  "Put SPC under `SPC' in KEYMAP's nested map for Hel STATE."
+  (let* ((hel-keymap--inhibit-tracking t)
+         (nested (hel-get-nested-hel-keymap keymap state t))
+         (current (and nested (lookup-key nested " "))))
+    (unless (eq (hel-keymap--definition current) spc)
+      (unless (cl-find-if (lambda (e) (and (eq (nth 0 e) keymap)
+                                           (eq (nth 1 e) state)))
+                          hel-keymap--installed)
+        (push (list keymap state (and nested (hel-keymap--own-binding nested "SPC")))
+              hel-keymap--installed))
+      (hel-keymap-set keymap :state state "SPC" (cons "C-c" spc)))))
 
 (defvar hel-keymap--mirrored (make-hash-table :test #'eq :weakness 'key)
   "Generated SPC maps whose prefixes are already in the skeletons.")
 
 (defun hel-keymap--add-to-skeletons (spc)
   "Mirror the prefix structure of SPC into the fallback skeletons."
-  (unless (gethash spc hel-keymap--mirrored)
+  (unless (or (gethash spc hel-keymap--mirrored)
+              (not (hel-keymap--fallback-p)))
     (puthash spc t hel-keymap--mirrored)
     (hel-keymap--mirror-into-skeletons spc)))
 
@@ -782,36 +897,114 @@ already have installed its own SPC map."
                        (let ((def (hel-keymap--definition def)))
                          (when (and (keymapp def) (not (eq event t)))
                            (let ((sub (lookup-key dst (vector event))))
-                             (unless (keymapp sub)
+                             (unless sub
                                (setq sub (define-keymap "<t>" #'hel-keymap-fallback))
-                               (define-key dst (vector event) sub))
-                             (mirror def sub)))))
+                               ;; Named so which-key can hide it: in a
+                               ;; buffer where no generated map has this
+                               ;; prefix, it holds only the fallback.
+                               (define-key dst (vector event)
+                                           (cons hel-keymap--skeleton-prefix-name sub)))
+                             ;; A command of the skeleton's own stays.
+                             (when (keymapp sub)
+                               (mirror def sub))))))
                      src)))
         (mirror spc skeleton)))))
 
+(defvar-local hel-keymap--buffer-tick -1
+  "Value of `hel-keymap--tick' when this buffer's keymaps were last synced.")
+
+(defun hel-keymap--uninstall-from (keymap state)
+  "Restore the `SPC' binding hel-keymap replaced in KEYMAP's STATE map."
+  (when-let* ((entry (cl-find-if (lambda (e) (and (eq (nth 0 e) keymap)
+                                                  (eq (nth 1 e) state)))
+                                 hel-keymap--installed)))
+    (let ((hel-keymap--inhibit-tracking t))
+      (hel-keymap-set keymap :state state "SPC" (nth 2 entry)))
+    (setq hel-keymap--installed (delq entry hel-keymap--installed))))
+
 (defun hel-keymap-sync ()
-  "Translate and install `SPC' maps for the keymaps active in this buffer."
+  "Translate and install `SPC' maps for the keymaps active in this buffer.
+A keymap that no longer has translatable bindings gets its previous
+`SPC' binding back."
   (when hel-keymap-mode
+    (setq hel-keymap--buffer-tick hel-keymap--tick)
+    (hel-keymap--sync-skeletons)
     (dolist (cell (hel-keymap--active-keymaps))
-      (let* ((entry (hel-keymap--translation (car cell) (cdr cell)))
-             (spc (plist-get entry :spc)))
-        (when spc
-          (hel-keymap--install-in (car cell) spc)
-          (hel-keymap--add-to-skeletons spc))))))
+      (dolist (state hel-keymap-states)
+        (let* ((entry (hel-keymap--translation (car cell) (cdr cell) state))
+               (spc (plist-get entry :spc)))
+          (if (not spc)
+              (hel-keymap--uninstall-from (car cell) state)
+            (hel-keymap--install-in (car cell) state spc)
+            (hel-keymap--add-to-skeletons spc)))))))
+
+(defun hel-keymap--post-command ()
+  "Re-sync this buffer if any keymap changed since its last sync.
+Hel rebuilds a buffer's keymaps only when the set of active keymaps
+changes, so without this a rebound key would keep its old `SPC'
+binding until the next state or mode change."
+  (when (and (bound-and-true-p hel-local-mode)
+             (/= hel-keymap--buffer-tick hel-keymap--tick))
+    (hel-update-active-keymaps)))
 
 (defun hel-keymap--sync-a (&rest _)
   "Before advice for `hel-update-active-keymaps'."
   (hel-keymap-sync))
 
+(defun hel-keymap--fallback-p ()
+  (and hel-keymap-fallback (require 'hel-leader nil t)))
+
+(defun hel-keymap--add-fallback-defaults (map)
+  "Give MAP and every prefix map in it a default binding to the fallback."
+  (unless (keymap-lookup map "<t>")
+    (keymap-set map "<t>" #'hel-keymap-fallback))
+  (map-keymap (lambda (event def)
+                (let ((def (hel-keymap--definition def)))
+                  (when (and (keymapp def) (not (eq event t)))
+                    (hel-keymap--add-fallback-defaults def))))
+              map))
+
+(defun hel-keymap--make-skeleton (state)
+  "Return a fresh skeleton `SPC' map for Hel STATE and its cache entry.
+It holds the translation of the native keys bound in Hel's main STATE
+map and, with `hel-keymap-fallback', default bindings that send any
+other key to hel-leader."
+  (let* ((hel-keymap--inhibit-tracking t)
+         (tick hel-keymap--tick)
+         (main (hel-keymap--state-map state))
+         (records (hel-keymap--skeleton-records state))
+         (skeleton (hel-keymap-build
+                    records
+                    (hel-keymap-meta-available-in
+                     (make-composed-keymap (list main global-map)))
+                    main)))
+    (when (hel-keymap--fallback-p)
+      (hel-keymap--add-fallback-defaults skeleton))
+    (list skeleton
+          (list :tick tick :watch (hel-keymap--watched-maps main)))))
+
 (defun hel-keymap--install-skeletons ()
-  (when (and hel-keymap-fallback (require 'hel-leader nil t))
-    (let ((hel-keymap--inhibit-tracking t))
-      (dolist (state hel-keymap-states)
-        (let* ((map (hel-state-property state :keymap))
-               (skeleton (define-keymap "<t>" #'hel-keymap-fallback)))
-          (clrhash hel-keymap--mirrored)
-          (push (list state (keymap-lookup map "SPC") skeleton) hel-keymap--skeletons)
-          (keymap-set map "SPC" (cons "C-c" skeleton)))))))
+  (let ((hel-keymap--inhibit-tracking t))
+    (clrhash hel-keymap--mirrored)
+    (dolist (state hel-keymap-states)
+      (let* ((map (hel-keymap--state-map state))
+             (made (hel-keymap--make-skeleton state)))
+        (push (list state (keymap-lookup map "SPC") (car made) (cadr made))
+              hel-keymap--skeletons)
+        (keymap-set map "SPC" (cons "C-c" (car made)))))))
+
+(defun hel-keymap--sync-skeletons ()
+  "Rebuild skeletons whose Hel main state map changed."
+  (let ((hel-keymap--inhibit-tracking t))
+    (dolist (entry hel-keymap--skeletons)
+      (unless (hel-keymap--fresh-p (nth 3 entry))
+        (let ((made (hel-keymap--make-skeleton (nth 0 entry))))
+          (setf (nth 2 entry) (car made)
+                (nth 3 entry) (cadr made))
+          (keymap-set (hel-keymap--state-map (nth 0 entry))
+                      "SPC" (cons "C-c" (car made)))
+          ;; Generated maps are mirrored again into the new skeleton.
+          (clrhash hel-keymap--mirrored))))))
 
 (defun hel-keymap--refresh-hel-buffers ()
   (dolist (buf (buffer-list))
@@ -821,6 +1014,59 @@ already have installed its own SPC map."
         (when (bound-and-true-p hel-local-mode)
           (hel-update-active-keymaps))))))
 
+(defun hel-keymap--warm-up-keymaps ()
+  "Return (KEYMAP . NAME) for the keymaps `hel-keymap-warm-up' covers.
+Hel's state maps are not listed: their skeletons are built when the
+mode is enabled (`hel-keymap--install-skeletons')."
+  (when hel-keymap-warm-up
+    (let ((result (list (cons global-map 'global-map))))
+      (when (eq hel-keymap-warm-up 'all)
+        (cl-flet ((add (map name)
+                    (when (and (keymapp map) (not (symbolp map))
+                               (not (hel-keymap--hel-own-map-p map))
+                               (not (assq map result)))
+                      (push (cons map name) result))))
+          (dolist (alist (list minor-mode-overriding-map-alist
+                               minor-mode-map-alist))
+            (pcase-dolist (`(,mode . ,map) alist)
+              (add (if (symbolp map) (indirect-function map) map)
+                   (intern (format "%s-map" mode)))))
+          (mapatoms
+           (lambda (sym)
+             (let ((name (symbol-name sym)))
+               (when (and (boundp sym)
+                          (string-suffix-p "-mode-map" name)
+                          (fboundp (intern (substring name 0 -4))))
+                 (add (symbol-value sym) sym))))))
+        (setq result (nreverse result)))
+      (if (listp hel-keymap-source-keymaps)
+          (cl-remove-if-not
+           (lambda (cell)
+             (cl-some (lambda (sym) (and (boundp sym)
+                                         (eq (symbol-value sym) (car cell))))
+                      hel-keymap-source-keymaps))
+           result)
+        result))))
+
+(defun hel-keymap-warm-up ()
+  "Translate the keymaps `hel-keymap-warm-up' names into the cache.
+Runs when `hel-keymap-mode' is turned on.  Translations are only cached
+here; a keymap's `SPC' map is installed when it is active in a buffer.
+A keymap that fails to translate is reported and skipped."
+  (interactive)
+  (let ((start (float-time))
+        (count 0))
+    (pcase-dolist (`(,keymap . ,name) (hel-keymap--warm-up-keymaps))
+      (cl-incf count)
+      (dolist (state hel-keymap-states)
+        (with-demoted-errors "hel-keymap warm-up: %S"
+          (hel-keymap--translation keymap name state))))
+    (setq hel-keymap-warm-up-stats
+          (list :keymaps count :seconds (- (float-time) start)))
+    (when (called-interactively-p 'interactive)
+      (message "hel-keymap: translated %d keymaps in %.0f ms"
+               count (* 1000 (plist-get hel-keymap-warm-up-stats :seconds))))))
+
 (defun hel-keymap--enable ()
   (require 'hel)
   (setq hel-keymap--skipped nil)
@@ -829,7 +1075,9 @@ already have installed its own SPC map."
   (advice-add 'define-key :after #'hel-keymap--note-change)
   (advice-add 'set-keymap-parent :after #'hel-keymap--note-change)
   (advice-add 'hel-update-active-keymaps :before #'hel-keymap--sync-a)
+  (add-hook 'post-command-hook #'hel-keymap--post-command 90)
   (hel-keymap--install-skeletons)
+  (hel-keymap-warm-up)
   (with-eval-after-load 'which-key
     (when hel-keymap-mode
       (add-to-list 'which-key-replacement-alist hel-keymap--which-key-hide)))
@@ -839,10 +1087,11 @@ already have installed its own SPC map."
   (advice-remove 'define-key #'hel-keymap--note-change)
   (advice-remove 'set-keymap-parent #'hel-keymap--note-change)
   (advice-remove 'hel-update-active-keymaps #'hel-keymap--sync-a)
+  (remove-hook 'post-command-hook #'hel-keymap--post-command)
   (let ((hel-keymap--inhibit-tracking t))
     (pcase-dolist (`(,keymap ,state ,previous) hel-keymap--installed)
       (hel-keymap-set keymap :state state "SPC" previous))
-    (pcase-dolist (`(,state ,previous ,_) hel-keymap--skeletons)
+    (pcase-dolist (`(,state ,previous . ,_) hel-keymap--skeletons)
       (hel-keymap-set (hel-state-property state :keymap) "SPC" previous)))
   (setq hel-keymap--installed nil
         hel-keymap--skeletons nil)
@@ -858,13 +1107,12 @@ already have installed its own SPC map."
 When enabled, keymaps active in a buffer get a generated `SPC' prefix
 map in their Hel nested state keymaps for `hel-keymap-states', so
 `describe-key', `where-is', which-key and Helpful see the translated
-bindings.  Translation happens lazily, the first time a keymap is active
-in a Hel buffer, and is cached until the keymap changes.  With
-`hel-keymap-fallback', sequences no generated map covers are handed to
-hel-leader.  Disabling restores the previous `SPC' bindings.
-
-Enabling the mode during init is cheap: nothing is translated until a
-buffer needs it."
+bindings.  Enabling the mode translates the keymaps named by
+`hel-keymap-warm-up' at once; any other keymap is translated the first
+time it is active in a Hel buffer.  Translations are cached until the
+keymap changes.  With `hel-keymap-fallback', sequences no generated map
+covers are handed to hel-leader.  Disabling restores the previous `SPC'
+bindings."
   :global t
   :group 'hel-keymap
   (hel-keymap--disable)
@@ -881,7 +1129,8 @@ buffer needs it."
 
 (defun hel-keymap-purge ()
   "Remove all generated maps and clear the cache.
-If `hel-keymap-mode' is on, maps are regenerated lazily afterwards."
+If `hel-keymap-mode' is on, the warm-up runs again and the rest
+is regenerated lazily."
   (interactive)
   (let ((on hel-keymap-mode))
     (hel-keymap--disable)
