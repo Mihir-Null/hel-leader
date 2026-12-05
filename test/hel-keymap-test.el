@@ -173,6 +173,23 @@ Return the command it finds, or nil."
     (should (equal (cadr (assq ?x map)) "C-x"))
     (should (equal (cadr (assq ?x (cddr (assq ?x map)))) "C-x C-"))))
 
+(defvar-keymap hel-keymap-test-named-map
+  "C-c n" (cons "notes" (define-keymap "a" #'hel-keymap-test-cmd))
+  "C-c b a" #'hel-keymap-test-cmd2)
+
+(ert-deftest hel-keymap-test-build-group-names ()
+  "Prefixes take which-key's name, else the native menu-item string."
+  (require 'which-key)
+  (let ((which-key-replacement-alist
+         (cons '(("\\`C-c b\\'" . nil) . (nil . "buffer"))
+               which-key-replacement-alist)))
+    (let ((map (hel-keymap-build (hel-keymap-records 'hel-keymap-test-named-map
+                                                     hel-keymap-test-named-map)
+                                 nil hel-keymap-test-named-map)))
+      (should (eq (keymap-lookup map "n a") #'hel-keymap-test-cmd))
+      (should (equal (cadr (assq ?n map)) "notes"))
+      (should (equal (cadr (assq ?b map)) "buffer")))))
+
 (ert-deftest hel-keymap-test-write-file ()
   (let ((file (make-temp-file "hel-keymap" nil ".el")))
     (unwind-protect
