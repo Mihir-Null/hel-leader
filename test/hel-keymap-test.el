@@ -383,6 +383,29 @@ show in which-key elsewhere as empty \"+prefix\" groups."
     (should (equal (hel-keymap--native-prefix-name "M-o" map) "Outline"))
     (should (equal (hel-keymap--esc-form (key-parse "C-M-g a")) [27 7 ?a]))))
 
+(ert-deftest hel-keymap-test-overlay-keymap-wins ()
+  "An overlay keymap at point outranks the mode map under SPC, as it
+does natively and in hel-leader."
+  (hel-keymap-test--with-auto-mode
+   (unwind-protect
+       (with-temp-buffer
+         (keymap-set hel-keymap-test-log-mode-map "C-c C-c" #'hel-keymap-test-cmd)
+         (hel-keymap-test-log-mode)
+         (hel-local-mode 1)
+         (insert "abc")
+         (goto-char (point-min))
+         (hel-update-active-keymaps)
+         (should (eq (key-binding (key-parse "SPC SPC")) #'hel-keymap-test-cmd))
+         (let ((ov (make-overlay (point-min) (point-max))))
+           (overlay-put ov 'keymap (define-keymap "C-c C-c" #'hel-keymap-test-cmd2))
+           (hel-maybe-update-active-keymaps)
+           (should (eq (key-binding (kbd "C-c C-c")) #'hel-keymap-test-cmd2))
+           (should (eq (key-binding (key-parse "SPC SPC")) #'hel-keymap-test-cmd2))
+           (delete-overlay ov)
+           (hel-maybe-update-active-keymaps)
+           (should (eq (key-binding (key-parse "SPC SPC")) #'hel-keymap-test-cmd))))
+     (keymap-unset hel-keymap-test-log-mode-map "C-c C-c" t))))
+
 (ert-deftest hel-keymap-test-describe-key ()
   (hel-keymap-test--with-mode
    (with-temp-buffer

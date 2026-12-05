@@ -793,8 +793,11 @@ STATE map changed since it was made."
 
 (defun hel-keymap--active-keymaps ()
   "Return (KEYMAP . NAME) for keymaps active in the current buffer.
-Covers the global map, the local (major mode) map and enabled minor mode
-maps.  Text-property and overlay keymaps are not covered.  When
+Covers the `keymap' text or overlay property at point, enabled minor mode
+maps, the local map (the `local-map' property at point when there is
+one, else the major mode map) and the global map.  Hel puts their nested
+maps in that same order, so a generated `SPC' map has the precedence of
+the keymap it comes from.  When
 `hel-keymap-source-keymaps' is a list, only those keymaps are returned."
   (let ((result nil))
     (cl-flet ((add (map name)
@@ -803,15 +806,18 @@ maps.  Text-property and overlay keymaps are not covered.  When
                              (not (hel-keymap--hel-own-map-p map))
                              (not (assq map result)))
                     (push (cons map name) result)))))
+      (add (get-char-property (point) 'keymap) 'keymap-property)
       (dolist (alist (list minor-mode-overriding-map-alist minor-mode-map-alist))
         (pcase-dolist (`(,mode . ,map) alist)
           (when (and (boundp mode) (symbol-value mode))
             (add map (intern (format "%s-map" mode))))))
-      (add (current-local-map)
-           (let ((sym (intern (format "%s-map" major-mode))))
-             (if (and (boundp sym) (eq (symbol-value sym) (current-local-map)))
-                 sym
-               'local-map)))
+      (if-let* ((prop (get-char-property (point) 'local-map)))
+          (add prop 'local-map-property)
+        (add (current-local-map)
+             (let ((sym (intern (format "%s-map" major-mode))))
+               (if (and (boundp sym) (eq (symbol-value sym) (current-local-map)))
+                   sym
+                 'local-map))))
       (add (current-global-map) 'global-map))
     (setq result (nreverse result))
     (if (listp hel-keymap-source-keymaps)
