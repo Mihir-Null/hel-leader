@@ -532,43 +532,92 @@ Keymaps store `M-g' under `ESC g', so that is where its name is."
                  (list ev))))
            keys)))
 
-(defun hel-keymap--native-prefix-name (native &optional source)
-  "Return a group name for the native prefix NATIVE (\"C-c b\"), or nil.
-Which-key's key-based replacement for NATIVE wins (what which-key shows
-under NATIVE itself); otherwise the menu-item string NATIVE is bound
-with in SOURCE (default `global-map'), as in
-\(keymap-set map KEY (cons NAME PREFIX-MAP))."
+(defun hel-keymap--menu-name (native &optional source)
+  "Return the string NATIVE (\"C-c t l\") is bound with in SOURCE, or nil.
+SOURCE defaults to `global-map'.  Covers (NAME . DEF) bindings, as in
+\(keymap-set map KEY (cons NAME DEF)), and menu items.  `lookup-key'
+drops these names, so the binding is read from its parent keymap."
   (when (key-valid-p native)
-    (or (and (fboundp 'which-key--maybe-replace)
-             (let ((name (cdr (which-key--maybe-replace (cons native "prefix")))))
-               (and (stringp name) (not (equal name "prefix")) name)))
-        (let* ((keys (hel-keymap--esc-form (key-parse native)))
-               (parent (if (> (length keys) 1)
-                           (lookup-key (or source global-map)
-                                       (seq-take keys (1- (length keys))))
-                         (or source global-map)))
-               (event (aref keys (1- (length keys))))
-               name)
-          (when (keymapp parent)
-            (map-keymap (lambda (ev binding)
-                          (when (and (not name) (eq ev event)
-                                     (stringp (car-safe binding)))
-                            (setq name (car binding))))
-                        parent))
-          name))))
+    (let* ((keys (hel-keymap--esc-form (key-parse native)))
+           (parent (if (> (length keys) 1)
+                       (lookup-key (or source global-map)
+                                   (seq-take keys (1- (length keys))))
+                     (or source global-map)))
+           (event (aref keys (1- (length keys))))
+           name)
+      (when (keymapp parent)
+        (map-keymap (lambda (ev binding)
+                      (when (and (not name) (eq ev event))
+                        (setq name (pcase binding
+                                     (`(menu-item ,(and (pred stringp) n) . ,_) n)
+                                     (`(,(and (pred stringp) n) . ,_) n)))))
+                    parent))
+      name)))
+
+(defun hel-keymap--native-prefix-name (native &optional source mode)
+  "Return a group name for the native prefix NATIVE (\"C-c b\"), or nil.
+That is what which-key shows under NATIVE itself: the name NATIVE is
+bound with in SOURCE (default `global-map', see `hel-keymap--menu-name'),
+or \"prefix\" when it has none, passed through
+`which-key-replacement-alist' with the key-based names of major mode
+MODE."
+  (when (key-valid-p native)
+    (let* ((desc (or (hel-keymap--menu-name native source) "prefix"))
+           (name (if (fboundp 'which-key--maybe-replace)
+                     (let ((major-mode (or mode 'fundamental-mode)))
+                       (cdr (which-key--maybe-replace (cons native desc))))
+                   desc)))
+      (and (stringp name) (not (member name '("" "prefix"))) name))))
+
+(defun hel-keymap--source-mode (keymap-symbol)
+  "Return the major mode whose map KEYMAP-SYMBOL is, or nil.
+`org-mode-map' gives `org-mode'."
+  (when (symbolp keymap-symbol)
+    (let ((mode (intern-soft (string-remove-suffix
+                              "-map" (symbol-name keymap-symbol)))))
+      (and mode (not (eq mode keymap-symbol)) (fboundp mode) mode))))
+
+(defun hel-keymap--native-command-name (native command &optional source mode)
+  "Return the name which-key shows for COMMAND under NATIVE, or nil.
+That is the name NATIVE is bound with in SOURCE (see
+`hel-keymap--menu-name'), passed through `which-key-replacement-alist'
+as which-key does for NATIVE itself, with the key-based replacements of
+major mode MODE (for a mode's own keymap).  Nil when the result is just
+COMMAND's name, or when which-key would hide the entry."
+  (when (and (symbolp command) (key-valid-p native))
+    (let* ((cmd-name (symbol-name command))
+           (desc (or (hel-keymap--menu-name native source) cmd-name))
+           (name (if (fboundp 'which-key--maybe-replace)
+                     (let ((major-mode (or mode 'fundamental-mode)))
+                       (cdr (which-key--maybe-replace (cons native desc))))
+                   desc)))
+      (and (stringp name) (not (string-empty-p name))
+           (not (equal name cmd-name))
+           name))))
 
 (defun hel-keymap-build (records &optional meta-available-p source)
   "Return a sparse keymap holding the usable RECORDS.
 Keys are relative to `SPC'.  Every prefix is labeled for which-key with
 the group name of its native equivalent when it has one (see
 `hel-keymap--native-prefix-name'; SOURCE is the keymap RECORDS came
-from), else with the native equivalent itself (for example \"C-x C-\")."
+from), else with the native equivalent itself (for example \"C-x C-\").
+Every command keeps the name which-key shows under its native key, if
+that is not just the command's name (see
+`hel-keymap--native-command-name')."
   (let ((map (make-sparse-keymap))
-        (prefixes nil))
+        (prefixes nil)
+        (mode (hel-keymap--source-mode (plist-get (car records) :keymap))))
     (dolist (r records)
       (when (hel-keymap--usable-p r)
-        (let ((keys (cdr (split-string (plist-get r :leader) " "))))
-          (keymap-set map (hel-keymap--join keys) (plist-get r :command))
+        (let* ((keys (cdr (split-string (plist-get r :leader) " ")))
+               (command (plist-get r :command))
+               (name (hel-keymap--native-command-name
+                      (plist-get r :native) command source mode)))
+          ;; Keep the name which-key shows under the native key, as
+          ;; (NAME . COMMAND): `lookup-key' and `key-binding' still return
+          ;; COMMAND, and which-key shows NAME.
+          (keymap-set map (hel-keymap--join keys)
+                      (if name (cons name command) command))
           (cl-loop for i from 1 below (length keys)
                    do (cl-pushnew (seq-take keys i) prefixes :test #'equal)))))
     ;; Shortest first, so outer labels exist before inner ones are set.
@@ -577,7 +626,9 @@ from), else with the native equivalent itself (for example \"C-x C-\")."
              (sub (keymap-lookup map key))
              (native (hel-keymap-leader-label (cons "SPC" prefix) meta-available-p))
              (label (and native
-                         (or (hel-keymap--native-prefix-name native source) native))))
+                         (or (hel-keymap--native-prefix-name native source mode)
+                             (cdr (assoc native hel-keymap-group-names))
+                             native))))
         (when (and (keymapp sub) label)
           (keymap-set map key (cons label sub)))))
     map))
@@ -632,6 +683,15 @@ list (including unreachable and conflicting bindings) as data."
 ;; `SPC' map whose default bindings send any key sequence that no generated
 ;; map covers to hel-leader's runtime translation.  That also brings back
 ;; hel-leader's DEL (undo last key) and ESC (quit) inside SPC sequences.
+
+(defcustom hel-keymap-group-names nil
+  "Which-key names for SPC groups that have no name of their own.
+An alist of (NATIVE . NAME): NATIVE is the native prefix a group stands
+for, as which-key would show it (\"C-c C-\", \"M-\", \"C-M-\", \"C-x\").
+Groups whose native prefix has a which-key or binding name use that
+name instead.  nil (the default) labels such groups with NATIVE, as
+hel-leader does."
+  :type '(alist :key-type string :value-type string))
 
 (defcustom hel-keymap-fallback t
   "Non-nil means hand untranslated `SPC' sequences to hel-leader.
@@ -1152,11 +1212,22 @@ is regenerated lazily."
 
 (defun hel-keymap--fallback-events (keys)
   "Return the events of KEYS after the `SPC' that started the sequence.
-Leading prefix-argument keys are dropped."
+Leading prefix-argument keys are dropped.  Function keys that
+`local-function-key-map' turns into one ASCII event (`return' into
+RET, `tab' into TAB, `escape' into ESC, `backspace' into DEL) are
+translated, as `read-key-sequence' would do: the prefix maps' default
+binding catches them before that translation happens, and hel-leader
+would then look up \"C-c <return>\" instead of \"C-c RET\"."
   (let ((events (append keys nil)))
     (while (and events (not (eql (car events) ?\s)))
       (pop events))
-    (cdr events)))
+    (mapcar #'hel-keymap--ascii-event (cdr events))))
+
+(defun hel-keymap--ascii-event (event)
+  "Return EVENT, or the single event `local-function-key-map' maps it to."
+  (let ((tr (and (symbolp event)
+                 (lookup-key local-function-key-map (vector event)))))
+    (if (and (vectorp tr) (= (length tr) 1)) (aref tr 0) event)))
 
 (defun hel-keymap-fallback ()
   "Continue an untranslated `SPC' sequence with hel-leader.
