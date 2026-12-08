@@ -173,6 +173,35 @@ Return the command it finds, or nil."
     (should (equal (cadr (assq ?x map)) "C-x"))
     (should (equal (cadr (assq ?x (cddr (assq ?x map)))) "C-x C-"))))
 
+(defvar-keymap hel-keymap-test-cmd-names-mode-map
+  "C-c t l" (cons "latex preview" #'hel-keymap-test-cmd)
+  "C-c C-z" #'hel-keymap-test-cmd2
+  "C-c q"   #'hel-keymap-test-cmd2)
+(define-derived-mode hel-keymap-test-cmd-names-mode fundamental-mode "HKN")
+
+(ert-deftest hel-keymap-test-build-command-names ()
+  "Commands keep the name which-key shows under their native key."
+  (require 'which-key)
+  (let ((which-key-replacement-alist (copy-tree which-key-replacement-alist)))
+    (which-key-add-major-mode-key-based-replacements
+      'hel-keymap-test-cmd-names-mode "C-c C-z" "zap")
+    (let ((map (hel-keymap-build
+                (hel-keymap-records 'hel-keymap-test-cmd-names-mode-map)
+                nil hel-keymap-test-cmd-names-mode-map)))
+      ;; Binding name, as (NAME . COMMAND); `keymap-lookup' strips it.
+      (should (equal (cadr (assq ?l (cddr (assq ?t map)))) "latex preview"))
+      (should (eq (keymap-lookup map "t l") #'hel-keymap-test-cmd))
+      ;; Key-based name of the source map's own major mode.
+      (should (equal (car (alist-get ?z (cdr (assq ?c map)))) "zap"))
+      ;; No name: the bare command.
+      (should (eq (alist-get ?q map) #'hel-keymap-test-cmd2)))
+    ;; The same records from another map do not get that mode's names.
+    (let ((map (hel-keymap-build
+                (mapcar (lambda (r) (plist-put (copy-sequence r) :keymap 'global-map))
+                        (hel-keymap-records 'hel-keymap-test-cmd-names-mode-map))
+                nil hel-keymap-test-cmd-names-mode-map)))
+      (should (eq (alist-get ?z (cdr (assq ?c map))) #'hel-keymap-test-cmd2)))))
+
 (defvar-keymap hel-keymap-test-named-map
   "C-c n" (cons "notes" (define-keymap "a" #'hel-keymap-test-cmd))
   "C-c b a" #'hel-keymap-test-cmd2)
