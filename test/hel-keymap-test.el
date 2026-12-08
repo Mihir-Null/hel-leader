@@ -202,6 +202,15 @@ Return the command it finds, or nil."
                 nil hel-keymap-test-cmd-names-mode-map)))
       (should (eq (alist-get ?z (cdr (assq ?c map))) #'hel-keymap-test-cmd2)))))
 
+(ert-deftest hel-keymap-test-group-names ()
+  "`hel-keymap-group-names' names groups that have no name of their own."
+  (let* ((hel-keymap-group-names '(("C-c C-" . "mode") ("C-x" . "ctl-x")))
+         (map (hel-keymap-build (hel-keymap-records 'hel-keymap-test-mode-map))))
+    (should (equal (cadr (assq ?c map)) "mode"))
+    (should (equal (cadr (assq ?x map)) "ctl-x"))
+    ;; Not in the alist: the native prefix.
+    (should (equal (cadr (assq ?x (cddr (assq ?x map)))) "C-x C-"))))
+
 (defvar-keymap hel-keymap-test-named-map
   "C-c n" (cons "notes" (define-keymap "a" #'hel-keymap-test-cmd))
   "C-c b a" #'hel-keymap-test-cmd2)

@@ -622,7 +622,9 @@ that is not just the command's name (see
              (sub (keymap-lookup map key))
              (native (hel-keymap-leader-label (cons "SPC" prefix) meta-available-p))
              (label (and native
-                         (or (hel-keymap--native-prefix-name native source) native))))
+                         (or (hel-keymap--native-prefix-name native source)
+                             (cdr (assoc native hel-keymap-group-names))
+                             native))))
         (when (and (keymapp sub) label)
           (keymap-set map key (cons label sub)))))
     map))
@@ -677,6 +679,15 @@ list (including unreachable and conflicting bindings) as data."
 ;; `SPC' map whose default bindings send any key sequence that no generated
 ;; map covers to hel-leader's runtime translation.  That also brings back
 ;; hel-leader's DEL (undo last key) and ESC (quit) inside SPC sequences.
+
+(defcustom hel-keymap-group-names nil
+  "Which-key names for SPC groups that have no name of their own.
+An alist of (NATIVE . NAME): NATIVE is the native prefix a group stands
+for, as which-key would show it (\"C-c C-\", \"M-\", \"C-M-\", \"C-x\").
+Groups whose native prefix has a which-key or binding name use that
+name instead.  nil (the default) labels such groups with NATIVE, as
+hel-leader does."
+  :type '(alist :key-type string :value-type string))
 
 (defcustom hel-keymap-fallback t
   "Non-nil means hand untranslated `SPC' sequences to hel-leader.
