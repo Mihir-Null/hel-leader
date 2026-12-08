@@ -749,5 +749,18 @@ the hel-leader fallback."
           (should (eq (key-binding (key-parse "SPC x x f")) #'ignore)))
       (keymap-unset hel-keymap-test-log-mode-map "<remap> <find-file>" t))))
 
+(ert-deftest hel-keymap-test-fallback-events-ascii ()
+  "GUI function keys reach hel-leader as their ASCII events.
+In a GUI, Enter is `return'; the prefix maps' default binding catches it
+before `local-function-key-map' turns it into RET, so `SPC a <return>'
+was looked up as \"C-c a <return>\" (unbound) instead of \"C-c a RET\"."
+  (should (equal (hel-keymap--fallback-events (vector ?\s ?a 'return))
+                 (list ?a ?\r)))
+  (should (equal (hel-keymap--fallback-events (vector ?\s 'tab 'backspace))
+                 (list ?\t ?\d)))
+  ;; Other function keys and modified events are left alone.
+  (should (equal (hel-keymap--fallback-events (vector ?\C-u ?\s 'f5 ?\C-h))
+                 (list 'f5 ?\C-h))))
+
 (provide 'hel-keymap-test)
 ;;; hel-keymap-test.el ends here

@@ -1152,11 +1152,22 @@ is regenerated lazily."
 
 (defun hel-keymap--fallback-events (keys)
   "Return the events of KEYS after the `SPC' that started the sequence.
-Leading prefix-argument keys are dropped."
+Leading prefix-argument keys are dropped.  Function keys that
+`local-function-key-map' turns into one ASCII event (`return' into
+RET, `tab' into TAB, `escape' into ESC, `backspace' into DEL) are
+translated, as `read-key-sequence' would do: the prefix maps' default
+binding catches them before that translation happens, and hel-leader
+would then look up \"C-c <return>\" instead of \"C-c RET\"."
   (let ((events (append keys nil)))
     (while (and events (not (eql (car events) ?\s)))
       (pop events))
-    (cdr events)))
+    (mapcar #'hel-keymap--ascii-event (cdr events))))
+
+(defun hel-keymap--ascii-event (event)
+  "Return EVENT, or the single event `local-function-key-map' maps it to."
+  (let ((tr (and (symbolp event)
+                 (lookup-key local-function-key-map (vector event)))))
+    (if (and (vectorp tr) (= (length tr) 1)) (aref tr 0) event)))
 
 (defun hel-keymap-fallback ()
   "Continue an untranslated `SPC' sequence with hel-leader.
