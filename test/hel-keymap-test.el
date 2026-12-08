@@ -173,6 +173,44 @@ Return the command it finds, or nil."
     (should (equal (cadr (assq ?x map)) "C-x"))
     (should (equal (cadr (assq ?x (cddr (assq ?x map)))) "C-x C-"))))
 
+(defvar-keymap hel-keymap-test-cmd-names-mode-map
+  "C-c t l" (cons "latex preview" #'hel-keymap-test-cmd)
+  "C-c C-z" #'hel-keymap-test-cmd2
+  "C-c q"   #'hel-keymap-test-cmd2)
+(define-derived-mode hel-keymap-test-cmd-names-mode fundamental-mode "HKN")
+
+(ert-deftest hel-keymap-test-build-command-names ()
+  "Commands keep the name which-key shows under their native key."
+  (require 'which-key)
+  (let ((which-key-replacement-alist (copy-tree which-key-replacement-alist)))
+    (which-key-add-major-mode-key-based-replacements
+      'hel-keymap-test-cmd-names-mode "C-c C-z" "zap")
+    (let ((map (hel-keymap-build
+                (hel-keymap-records 'hel-keymap-test-cmd-names-mode-map)
+                nil hel-keymap-test-cmd-names-mode-map)))
+      ;; Binding name, as (NAME . COMMAND); `keymap-lookup' strips it.
+      (should (equal (cadr (assq ?l (cddr (assq ?t map)))) "latex preview"))
+      (should (eq (keymap-lookup map "t l") #'hel-keymap-test-cmd))
+      ;; Key-based name of the source map's own major mode.
+      (should (equal (car (alist-get ?z (cdr (assq ?c map)))) "zap"))
+      ;; No name: the bare command.
+      (should (eq (alist-get ?q map) #'hel-keymap-test-cmd2)))
+    ;; The same records from another map do not get that mode's names.
+    (let ((map (hel-keymap-build
+                (mapcar (lambda (r) (plist-put (copy-sequence r) :keymap 'global-map))
+                        (hel-keymap-records 'hel-keymap-test-cmd-names-mode-map))
+                nil hel-keymap-test-cmd-names-mode-map)))
+      (should (eq (alist-get ?z (cdr (assq ?c map))) #'hel-keymap-test-cmd2)))))
+
+(ert-deftest hel-keymap-test-group-names ()
+  "`hel-keymap-group-names' names groups that have no name of their own."
+  (let* ((hel-keymap-group-names '(("C-c C-" . "mode") ("C-x" . "ctl-x")))
+         (map (hel-keymap-build (hel-keymap-records 'hel-keymap-test-mode-map))))
+    (should (equal (cadr (assq ?c map)) "mode"))
+    (should (equal (cadr (assq ?x map)) "ctl-x"))
+    ;; Not in the alist: the native prefix.
+    (should (equal (cadr (assq ?x (cddr (assq ?x map)))) "C-x C-"))))
+
 (defvar-keymap hel-keymap-test-named-map
   "C-c n" (cons "notes" (define-keymap "a" #'hel-keymap-test-cmd))
   "C-c b a" #'hel-keymap-test-cmd2)
@@ -748,6 +786,19 @@ the hel-leader fallback."
           (should (eq (key-binding (kbd "C-x C-f")) #'ignore))
           (should (eq (key-binding (key-parse "SPC x x f")) #'ignore)))
       (keymap-unset hel-keymap-test-log-mode-map "<remap> <find-file>" t))))
+
+(ert-deftest hel-keymap-test-fallback-events-ascii ()
+  "GUI function keys reach hel-leader as their ASCII events.
+In a GUI, Enter is `return'; the prefix maps' default binding catches it
+before `local-function-key-map' turns it into RET, so `SPC a <return>'
+was looked up as \"C-c a <return>\" (unbound) instead of \"C-c a RET\"."
+  (should (equal (hel-keymap--fallback-events (vector ?\s ?a 'return))
+                 (list ?a ?\r)))
+  (should (equal (hel-keymap--fallback-events (vector ?\s 'tab 'backspace))
+                 (list ?\t ?\d)))
+  ;; Other function keys and modified events are left alone.
+  (should (equal (hel-keymap--fallback-events (vector ?\C-u ?\s 'f5 ?\C-h))
+                 (list 'f5 ?\C-h))))
 
 (provide 'hel-keymap-test)
 ;;; hel-keymap-test.el ends here
