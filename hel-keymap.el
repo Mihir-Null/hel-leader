@@ -554,14 +554,16 @@ drops these names, so the binding is read from its parent keymap."
                     parent))
       name)))
 
-(defun hel-keymap--native-prefix-name (native &optional source)
+(defun hel-keymap--native-prefix-name (native &optional source mode)
   "Return a group name for the native prefix NATIVE (\"C-c b\"), or nil.
 Which-key's key-based replacement for NATIVE wins (what which-key shows
-under NATIVE itself); otherwise the name NATIVE is bound with in SOURCE
-\(default `global-map'), see `hel-keymap--menu-name'."
+under NATIVE itself, with the key-based names of major mode MODE);
+otherwise the name NATIVE is bound with in SOURCE (default
+`global-map'), see `hel-keymap--menu-name'."
   (when (key-valid-p native)
     (or (and (fboundp 'which-key--maybe-replace)
-             (let ((name (cdr (which-key--maybe-replace (cons native "prefix")))))
+             (let ((name (let ((major-mode (or mode 'fundamental-mode)))
+                           (cdr (which-key--maybe-replace (cons native "prefix"))))))
                (and (stringp name) (not (equal name "prefix")) name)))
         (hel-keymap--menu-name native source))))
 
@@ -622,7 +624,7 @@ that is not just the command's name (see
              (sub (keymap-lookup map key))
              (native (hel-keymap-leader-label (cons "SPC" prefix) meta-available-p))
              (label (and native
-                         (or (hel-keymap--native-prefix-name native source)
+                         (or (hel-keymap--native-prefix-name native source mode)
                              (cdr (assoc native hel-keymap-group-names))
                              native))))
         (when (and (keymapp sub) label)
