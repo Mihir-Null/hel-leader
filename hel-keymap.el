@@ -556,16 +556,18 @@ drops these names, so the binding is read from its parent keymap."
 
 (defun hel-keymap--native-prefix-name (native &optional source mode)
   "Return a group name for the native prefix NATIVE (\"C-c b\"), or nil.
-Which-key's key-based replacement for NATIVE wins (what which-key shows
-under NATIVE itself, with the key-based names of major mode MODE);
-otherwise the name NATIVE is bound with in SOURCE (default
-`global-map'), see `hel-keymap--menu-name'."
+That is what which-key shows under NATIVE itself: the name NATIVE is
+bound with in SOURCE (default `global-map', see `hel-keymap--menu-name'),
+or \"prefix\" when it has none, passed through
+`which-key-replacement-alist' with the key-based names of major mode
+MODE."
   (when (key-valid-p native)
-    (or (and (fboundp 'which-key--maybe-replace)
-             (let ((name (let ((major-mode (or mode 'fundamental-mode)))
-                           (cdr (which-key--maybe-replace (cons native "prefix"))))))
-               (and (stringp name) (not (equal name "prefix")) name)))
-        (hel-keymap--menu-name native source))))
+    (let* ((desc (or (hel-keymap--menu-name native source) "prefix"))
+           (name (if (fboundp 'which-key--maybe-replace)
+                     (let ((major-mode (or mode 'fundamental-mode)))
+                       (cdr (which-key--maybe-replace (cons native desc))))
+                   desc)))
+      (and (stringp name) (not (member name '("" "prefix"))) name))))
 
 (defun hel-keymap--source-mode (keymap-symbol)
   "Return the major mode whose map KEYMAP-SYMBOL is, or nil.
