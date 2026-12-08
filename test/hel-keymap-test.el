@@ -800,5 +800,26 @@ was looked up as \"C-c a <return>\" (unbound) instead of \"C-c a RET\"."
   (should (equal (hel-keymap--fallback-events (vector ?\C-u ?\s 'f5 ?\C-h))
                  (list 'f5 ?\C-h))))
 
+(ert-deftest hel-keymap-test-fallback-prefix-help ()
+  "C-h after an untranslated SPC prefix runs `prefix-help-command'.
+The prefix maps' default binding caught C-h, which hel-leader then
+looked up as \"C-c C-h\" (unbound)."
+  (let* ((seen nil)
+         (prefix-help-command
+          (lambda () (interactive) (setq seen (this-command-keys-vector)))))
+    (cl-letf (((symbol-function 'this-command-keys-vector)
+               (lambda () (vector ?\s ?x ?\C-h)))
+              ((symbol-function 'hel-keymap--fallback-to-leader)
+               (lambda () (setq seen 'leader))))
+      (hel-keymap-fallback)
+      (should (equal seen (vector ?\s ?x ?\C-h))))
+    ;; Any other key still goes to hel-leader.
+    (cl-letf (((symbol-function 'this-command-keys-vector)
+               (lambda () (vector ?\s ?x ?f)))
+              ((symbol-function 'hel-keymap--fallback-to-leader)
+               (lambda () (setq seen 'leader))))
+      (hel-keymap-fallback)
+      (should (eq seen 'leader)))))
+
 (provide 'hel-keymap-test)
 ;;; hel-keymap-test.el ends here
