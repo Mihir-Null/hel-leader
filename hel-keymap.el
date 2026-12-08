@@ -1232,8 +1232,26 @@ would then look up \"C-c <return>\" instead of \"C-c RET\"."
 (defun hel-keymap-fallback ()
   "Continue an untranslated `SPC' sequence with hel-leader.
 The keys typed so far are replayed through hel-leader's translation;
-if they do not complete a command, hel-leader keeps reading keys."
+if they do not complete a command, hel-leader keeps reading keys.
+`C-h' (`help-char') after a prefix runs `prefix-help-command' instead,
+as it does after any native prefix."
   (interactive)
+  (if (hel-keymap--help-event-p
+       (let ((keys (this-command-keys-vector)))
+         (and (> (length keys) 0) (aref keys (1- (length keys))))))
+      ;; C-h after a prefix: the default binding caught it before
+      ;; `read-key-sequence' could run `prefix-help-command', so run it
+      ;; here.  It reads the prefix from `this-command-keys'.
+      (call-interactively prefix-help-command)
+    (hel-keymap--fallback-to-leader)))
+
+(defun hel-keymap--help-event-p (event)
+  "Non-nil if EVENT asks for prefix help (`help-char', `help-event-list')."
+  (and event prefix-help-command
+       (or (eql event help-char) (memq event help-event-list))))
+
+(defun hel-keymap--fallback-to-leader ()
+  "Replay the keys typed after `SPC' through hel-leader, see `hel-keymap-fallback'."
   (require 'hel-leader)
   (let ((events (hel-keymap--fallback-events (this-command-keys-vector)))
         (done nil))
